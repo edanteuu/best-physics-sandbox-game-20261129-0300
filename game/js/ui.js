@@ -1,39 +1,54 @@
 // ui.js — the DOM half of Tumbleworks: the build toolbar, the challenge
-// card, the physics sliders, the save/share panel and the toasts. The canvas
-// draws the world; this module draws everything the player clicks.
+// card, the physics sliders, the save/share panel and the toasts. The
+// canvas draws the world; this module draws everything the player clicks.
+//
+// initUI() takes a callbacks object from main.js and wires every control
+// in index.html to it. Nothing here knows about physics or scoring — it
+// only reads state handed in and calls back out.
 
 import { PARTS, TOOL_ORDER } from './parts.js';
 import { CHALLENGES } from './levels.js';
 
 const $ = (id) => document.getElementById(id);
 
-let game = null;
+let cb = null;
 
-export function initUI(g) {
-  game = g;
+// Attach a listener only when the element actually exists, so a missing
+// id degrades to a dead button instead of a boot crash.
+function on(id, event, fn) {
+  const el = $(id);
+  if (el) el.addEventListener(event, fn);
+}
+
+export function initUI(callbacks) {
+  cb = callbacks;
   buildToolbar();
   buildChallengeSelect();
-  $('btnPlay').addEventListener('click', () => game.onPlay());
-  $('btnTest').addEventListener('click', () => game.onTest());
-  $('btnReset').addEventListener('click', () => game.onReset());
-  $('btnClear').addEventListener('click', () => game.onClear());
-  $('btnMute').addEventListener('click', () => game.onMute());
-  $('btnQuake').addEventListener('click', () => game.onQuake());
-  $('btnBoom').addEventListener('click', () => game.onDetonate());
-  $('btnHelp').addEventListener('click', () => { $('helpOverlay').classList.remove('hidden'); });
-  $('helpClose').addEventListener('click', () => { $('helpOverlay').classList.add('hidden'); });
-  $('challengeSelect').addEventListener('change', (e) => game.onChallenge(e.target.value));
-  $('gravityRange').addEventListener('input', (e) => game.onGravity(Number(e.target.value)));
-  $('windRange').addEventListener('input', (e) => game.onWind(Number(e.target.value)));
-  $('timeRange').addEventListener('input', (e) => game.onTime(Number(e.target.value)));
-  $('btnSave').addEventListener('click', () => game.onSave($('saveName').value.trim()));
-  $('btnLoad').addEventListener('click', () => game.onLoad($('saveList').value));
-  $('btnDelete').addEventListener('click', () => game.onDelete($('saveList').value));
-  $('btnShare').addEventListener('click', () => game.onShare());
-  $('btnCopyShare').addEventListener('click', () => {
+  on('btnPlay', 'click', () => cb.onPlay());
+  on('btnTest', 'click', () => cb.onTest());
+  on('btnReset', 'click', () => cb.onReset());
+  on('btnClear', 'click', () => cb.onClear());
+  on('btnMute', 'click', () => cb.onMute());
+  on('btnQuake', 'click', () => cb.onQuake());
+  on('btnBoom', 'click', () => cb.onDetonate());
+  on('btnHelp', 'click', () => $('helpOverlay')?.classList.remove('hidden'));
+  on('helpClose', 'click', () => $('helpOverlay')?.classList.add('hidden'));
+  on('challengeSelect', 'change', (e) => cb.onChallenge(e.target.value));
+  on('gravityRange', 'input', (e) => cb.onGravity(Number(e.target.value)));
+  on('windRange', 'input', (e) => cb.onWind(Number(e.target.value)));
+  on('timeRange', 'input', (e) => cb.onTime(Number(e.target.value)));
+  on('btnSave', 'click', () => cb.onSave($('saveName').value.trim()));
+  on('btnLoad', 'click', () => cb.onLoad($('saveList').value));
+  on('btnDelete', 'click', () => cb.onDelete($('saveList').value));
+  on('btnShare', 'click', () => cb.onShare());
+  on('btnCopyShare', 'click', () => {
     const out = $('shareOut');
     out.select();
-    navigator.clipboard?.writeText(out.value).catch(() => document.execCommand('copy'));
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(out.value).catch(() => document.execCommand('copy'));
+    } else {
+      document.execCommand('copy');
+    }
     toast('Share code copied — paste it to a friend.');
   });
   refreshSaveList();
@@ -48,8 +63,11 @@ function buildToolbar() {
     b.className = 'tool';
     b.dataset.tool = id;
     b.title = `${p.name} — ${p.blurb}`;
-    b.innerHTML = `<span class="tool-ico">${toolIcon(id)}</span><span class="tool-name">${p.name}</span><span class="tool-key">${p.key}</span>`;
-    b.addEventListener('click', () => game.onTool(id));
+    b.innerHTML = `<span class="tool-ico">${toolIcon(id)}</span>`
+      + `<span class="tool-name">${p.name}</span>`
+      + `<span class="tool-key">${p.key}</span>`
+      + `<span class="tool-cost">${p.cost ? `${p.cost} scrap` : 'free'}</span>`;
+    b.addEventListener('click', () => cb.onTool(id));
     bar.appendChild(b);
   }
   const hint = document.createElement('div');
@@ -83,7 +101,7 @@ function buildChallengeSelect() {
 
 export function refreshSaveList() {
   const sel = $('saveList');
-  const names = Object.keys(game.listSaves());
+  const names = Object.keys(cb?.listSaves?.() ?? {});
   sel.innerHTML = '';
   if (!names.length) {
     const o = document.createElement('option');
@@ -120,7 +138,7 @@ export function setMuted(m) {
 }
 
 export function showChallenge(card) {
-  // card: {title, goal, hint, stars} | null for sandbox
+  // card: {n, name, goal, hint, stars} | null for the free sandbox.
   if (!card) {
     $('chName').textContent = 'FREE SANDBOX';
     $('chGoal').textContent = 'Build anything. No budget, no timer — just physics.';
@@ -140,7 +158,7 @@ export function showChallenge(card) {
 
 export function updateHUD(s) {
   // s: {joints, sticks, bodies, cost, budget, stars, totalStars, score,
-  //     progress, testing, result, gravity, wind, timeScale, running}
+  //     progress, detail, testing, result, gravity, wind, timeScale, running}
   $('statParts').textContent = `${s.joints} joints · ${s.sticks} beams · ${s.bodies} bodies`;
   const costEl = $('statCost');
   costEl.textContent = s.budget >= 99999 ? `${s.cost} scrap` : `${s.cost} / ${s.budget} scrap`;
