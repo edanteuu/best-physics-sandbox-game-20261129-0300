@@ -29,7 +29,15 @@ const MIME: Record<string, string> = {
 
 createServer((request, response) => {
   const url = new URL(request.url ?? '/', 'http://localhost');
-  const rel = normalize(decodeURIComponent(url.pathname)).replace(/^([/\\])+/, '');
+  let pathname: string;
+  try {
+    pathname = decodeURIComponent(url.pathname);
+  } catch {
+    response.writeHead(400);
+    response.end('bad request');
+    return;
+  }
+  const rel = normalize(pathname).replace(/^([/\\])+/, '');
   const path = join(root, rel);
   if (!path.startsWith(root + sep) && path !== root) {
     response.writeHead(403);
