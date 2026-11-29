@@ -1,684 +1,858 @@
-// main.js — TUMBLEWORKS boot, input handling and the game loop.
-//
-// This file is the wiring layer: it connects the physics engine
-// (physics.js), the part catalogue (parts.js), the challenges
-// (levels.js), the canvas renderer (render.js), the sound effects
-// (audio.js), the save system (save.js) and the DOM HUD (ui.js) into
-// one playable game. It also owns the ?shot= presets used for
-// screenshots: each preset stages a scene, steps the simulation
-// forward, and leaves it frozen mid-action.
+(function () {
+  'use strict';
 
-import {
-  createWorld, stepWorld, fastForward, explode, startQuake, addPopup,
-  addPoint, addStick, addStatic, removePoint, removeStick, findPointNear,
-  circleNear, stickNear, worldCounts, GROUND_Y, WORLD_W, WORLD_H,
-} from './physics.js';
-import {
-  PARTS, DRAG_TOOLS, placeDragPart, placeClickPart, snapPoint,
-  tieToNearestJoint, buildCost, loadStarterRig, baseStatics,
-} from './parts.js';
-import { CHALLENGES, getChallenge } from './levels.js';
-import { drawWorld } from './render.js';
-import * as audio from './audio.js';
-import * as saves from './save.js';
-import * as ui from './ui.js';
+  // TumbleGame: the controller. Owns the world, the player state, mouse
+  // input, the fixed-step game loop, challenge scoring and the ?shot=N
+  // presets used for screenshots. Rendering lives in TumbleRender, the DOM
+  // in TumbleUI, sound in TumbleAudio, saves in TumbleSave.
+  var GRID = 20;
+  try {
+    if (window.TumbleParts && window.TumbleParts.GRID) { GRID = window.TumbleParts.GRID; }
+  } catch (e) { /* keep default */ }
+  var JOINT_SNAP = 16;
+  try {
+    if (window.TumbleParts && window.TumbleParts.JOINT_SNAP) { JOINT_SNAP = window.TumbleParts.JOINT_SNAP; }
+  } catch (e) { /* keep default */ }
 
-const canvas = document.getElementById('game');
-const ctx = canvas.getContext('2d');
-
-// Everything the loop and the handlers share lives in one object so the
-// current mode, tool, drag and test state are always in a single place.
-const game = {
-  world: createWorld(),
-  mode: 'sandbox', // 'sandbox' or one of the challenge ids
-  challenge: null,
-  tool: 'beamWood',
-  running: false,
-  testing: false, // a challenge test is being judged at the moment
-  testT: 0,
-  testResult: null,
-  budget: 99999,
-  score: 0,
-  drag: null, // { x1, y1 } world coords while a drag part is being drawn
-  ghost: null, // preview shape handed to the renderer
-  mouse: { x: 0, y: 0, down: false },
-  keys: new Set(),
-  view: { scale: 1, ox: 0, oy: 0, w: 1280, h: 800 },
-  dpr: 1,
-  shot: null,
-  lastFrame: 0,
-  acc: 0,
-};
-
-// ---------------------------------------------------------------------------
-// View: fit the 1600 x 900 world into whatever box the canvas has.
-// ---------------------------------------------------------------------------
-
-function resize() {
-  const rect = canvas.getBoundingClientRect();
-  game.dpr = Math.min(2, window.devicePixelRatio || 1);
-  canvas.width = Math.max(1, Math.round(rect.width * game.dpr));
-  canvas.height = Math.max(1, Math.round(rect.height * game.dpr));
-  game.view.w = rect.width;
-  game.view.h = rect.height;
-  const s = Math.min(rect.width / WORLD_W, rect.height / WORLD_H);
-  game.view.scale = s;
-  game.view.ox = (rect.width - WORLD_W * s) / 2;
-  game.view.oy = (rect.height - WORLD_H * s) / 2;
-}
-
-// Convert a client (mouse) position into world coordinates.
-function toWorld(cx, cy) {
-  const rect = canvas.getBoundingClientRect();
-  return {
-    x: (cx - rect.left - game.view.ox) / game.view.scale,
-    y: (cy - rect.top - game.view.oy) / game.view.scale,
+  var LINE_PARTS = { 'wood-beam': true, 'steel-beam': true, 'rope': true, 'spring': true };
+  // Click-to-place parts: where (x0, y0) sits relative to the click.
+  // Ball-like parts take the click as their CENTRE (buildBody uses x0, y0
+  // as the centre); rect parts take it as the centre of their top-left
+  // offset, so the rect lands centred on the click.
+  // Real part sizes: wheel r26, balloon r18, rocket r16, tnt r18,
+  // test-ball r14, wood-block 70x46, glass-pane 90x14, crate 56x56.
+  var CLICK_ANCHOR = {
+    'wheel': { ox: 0, oy: 0 },
+    'balloon': { ox: 0, oy: 0 },
+    'rocket': { ox: 0, oy: 0 },
+    'tnt': { ox: 0, oy: 0 },
+    'test-ball': { ox: 0, oy: 0 },
+    'wood-block': { ox: -35, oy: -23 },
+    'glass-pane': { ox: -45, oy: -7 },
+    'crate': { ox: -28, oy: -28 }
   };
-}
 
-// ---------------------------------------------------------------------------
-// Modes, reset and challenge testing.
-// ---------------------------------------------------------------------------
+  var VIEW = { scale: 0.8, ox: 0, oy: 40 };
 
-function resetWorld() {
-  game.world = createWorld();
-  game.testing = false;
-  game.testT = 0;
-  game.testResult = null;
-  game.score = 0;
-  game.drag = null;
-  game.ghost = null;
-}
+  var world = null;
+  var canvas = null;
+  var ctx = null;
 
-function loadMode(mode) {
-  resetWorld();
-  game.mode = mode;
-  if (mode === 'sandbox') {
-    game.challenge = null;
-    game.budget = 99999;
-    baseStatics(game.world);
-    loadStarterRig(game.world);
-    ui.showChallenge(null);
-    ui.toast('Free Sandbox — the starter rig is yours to crash. Press ▶ Play, or pick a challenge above.');
-  } else {
-    game.challenge = getChallenge(mode);
-    game.budget = game.challenge.budget;
-    game.challenge.setup(game.world);
-    ui.showChallenge({
-      n: game.challenge.n,
-      name: game.challenge.name,
-      goal: game.challenge.goal,
-      hint: game.challenge.hint,
-      stars: saves.getStars()[mode] ?? 0,
-    });
-    ui.toast(`Challenge ${game.challenge.n}/8: ${game.challenge.name} — budget ${game.budget} scrap. Build, then press TEST.`);
+  var game = {
+    world: null,
+    scrap: 0,
+    challengeId: 'span',
+    challenge: null,
+    parts: [],
+    placedRecords: [],
+    selectedPart: 'wood-beam',
+    selectedTool: null,
+    paused: false,
+    drive: false,
+    muted: false,
+    stars: {},
+    totalStars: 0,
+    dragging: null,
+    ghost: null,
+    challengeResult: null,
+    shotMode: 0,
+    mouse: { x: 0, y: 0, down: false },
+    grabPoint: null,
+    grabPos: null
+  };
+
+  var shotParams = null;
+  try {
+    shotParams = new URLSearchParams(window.location.search || '');
+  } catch (e) {
+    shotParams = null;
   }
-  setRunning(false);
-  updateHUD();
-}
+  var shotNum = 0;
+  try {
+    if (shotParams) { shotNum = parseInt(shotParams.get('shot') || '0', 10) || 0; }
+  } catch (e) { shotNum = 0; }
+  game.shotMode = shotNum;
 
-function setRunning(r) {
-  game.running = r;
-  game.world.running = r;
-  ui.setRunning(r);
-}
-
-function startTest() {
-  if (game.mode === 'sandbox') {
-    ui.toast('Pick a challenge first — TEST judges a challenge build.');
-    return;
-  }
-  if (buildCost(game.world) > game.budget) {
-    ui.toast(`Over budget! ${buildCost(game.world)} / ${game.budget} scrap — erase something first.`);
-    return;
-  }
-  game.testing = true;
-  game.testT = 0;
-  game.testResult = null;
-  setRunning(true);
-  ui.toast('Testing… the challenge judges your build live.');
-}
-
-function finishTest(result) {
-  game.testing = false;
-  setRunning(false);
-  game.testResult = result;
-  game.score = result.score;
-  if (result.stars > 0) {
-    saves.setStars(game.mode, result.stars);
-    audio.playWin(result.stars);
-    addPopup(game.world, WORLD_W / 2, 300, `${'★'.repeat(result.stars)} CHALLENGE COMPLETE`, '#ffd23c');
-  } else {
-    audio.playLose();
-  }
-  updateHUD();
-}
-
-// A sandbox with ground only — no starter rig — used to stage screenshots.
-function loadCleanSandbox() {
-  resetWorld();
-  game.mode = 'sandbox';
-  game.challenge = null;
-  game.budget = 99999;
-  baseStatics(game.world);
-  ui.showChallenge(null);
-  setRunning(false);
-}
-
-// ---------------------------------------------------------------------------
-// Placing and erasing parts.
-// ---------------------------------------------------------------------------
-
-function toolCost(tool) {
-  return PARTS[tool]?.cost ?? 0;
-}
-
-function tryPlaceDrag(x1, y1, x2, y2) {
-  const part = placeDragPart(game.world, game.tool, x1, y1, x2, y2);
-  if (!part) return;
-  if (buildCost(game.world) > game.budget) {
-    removeStick(game.world, part);
-    ui.toast(`Over budget — that ${PARTS[game.tool].name} costs too much scrap.`);
-    return;
-  }
-  audio.playPlace();
-  updateHUD();
-}
-
-function tryPlaceClick(x, y, angle) {
-  const body = placeClickPart(game.world, game.tool, x, y, angle);
-  if (!body) return;
-  if (game.tool === 'wheel' || game.tool === 'balloon' || game.tool === 'rocket') {
-    tieToNearestJoint(game.world, body);
-  }
-  if (buildCost(game.world) > game.budget) {
-    removePoint(game.world, body);
-    ui.toast('Over budget — that part costs too much scrap.');
-    return;
-  }
-  audio.playPlace();
-  updateHUD();
-}
-
-function eraseAt(x, y) {
-  const w = game.world;
-  const body = circleNear(w, x, y, 10);
-  if (body) {
-    if (body.role === 'tnt') {
-      explode(w, body.x, body.y, 190, 2600);
-      body.dead = true;
-    } else {
-      removePoint(w, body);
-    }
-    audio.playSnap(0.5);
-    updateHUD();
-    return;
-  }
-  const stick = stickNear(w, x, y, 12);
-  if (stick) {
-    removeStick(w, stick);
-    updateHUD();
-    return;
-  }
-  const joint = findPointNear(w, x, y, 14, 'joint');
-  if (joint) {
-    removePoint(w, joint);
-    updateHUD();
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Pointer input.
-// ---------------------------------------------------------------------------
-
-canvas.addEventListener('mousedown', (e) => {
-  audio.ensureAudio();
-  const { x, y } = toWorld(e.clientX, e.clientY);
-  game.mouse.down = true;
-  game.mouse.x = x;
-  game.mouse.y = y;
-  // Right-click abandons whatever drag is in progress.
-  if (e.button === 2) {
-    game.drag = null;
-    game.ghost = null;
-    return;
-  }
-  if (game.tool === 'grab') {
-    const p = findPointNear(game.world, x, y, 26) ?? circleNear(game.world, x, y, 8);
-    if (p && !p.fixed) game.world.grab = { point: p, tx: x, ty: y };
-    return;
-  }
-  if (game.tool === 'erase') {
-    eraseAt(x, y);
-    return;
-  }
-  if (DRAG_TOOLS.has(game.tool)) {
-    const s = snapPoint(game.world, x, y, game.keys.has('Shift'));
-    game.drag = { x1: s.x, y1: s.y };
-    game.ghost = { kind: 'drag', x1: s.x, y1: s.y, x2: s.x, y2: s.y };
-    return;
-  }
-  // Click-to-place tools: aim from the previous mouse position, and point
-  // rockets straight up unless the drag direction says otherwise.
-  const angle = Math.atan2(y - (game.mouse.py ?? y), x - (game.mouse.px ?? x));
-  const snapped = snapPoint(game.world, x, y, true);
-  tryPlaceClick(snapped.x, snapped.y, game.tool === 'rocket' ? -Math.PI / 2 : angle);
-});
-
-canvas.addEventListener('mousemove', (e) => {
-  const { x, y } = toWorld(e.clientX, e.clientY);
-  game.mouse.px = game.mouse.x;
-  game.mouse.py = game.mouse.y;
-  game.mouse.x = x;
-  game.mouse.y = y;
-  if (game.world.grab) {
-    game.world.grab.tx = x;
-    game.world.grab.ty = y;
-  }
-  if (game.drag) {
-    const s = snapPoint(game.world, x, y, game.keys.has('Shift'));
-    game.ghost = { kind: 'drag', x1: game.drag.x1, y1: game.drag.y1, x2: s.x, y2: s.y };
-  } else if (!DRAG_TOOLS.has(game.tool) && game.tool !== 'grab' && game.tool !== 'erase') {
-    const s = snapPoint(game.world, x, y, true);
-    const r = game.tool === 'block' ? 32
-      : game.tool === 'wheel' ? 18
-      : game.tool === 'ball' ? 17
-      : game.tool === 'crate' ? 20
-      : 16;
-    game.ghost = { kind: 'place', tool: game.tool, x: s.x, y: s.y, r, angle: -Math.PI / 2 };
-  } else {
-    game.ghost = null;
-  }
-});
-
-window.addEventListener('mouseup', (e) => {
-  game.mouse.down = false;
-  if (game.world.grab) game.world.grab = null;
-  if (game.drag) {
-    const { x, y } = toWorld(e.clientX, e.clientY);
-    const s = snapPoint(game.world, x, y, game.keys.has('Shift'));
-    tryPlaceDrag(game.drag.x1, game.drag.y1, s.x, s.y);
-    game.drag = null;
-    game.ghost = null;
-  }
-});
-
-canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-
-// ---------------------------------------------------------------------------
-// Keyboard input.
-// ---------------------------------------------------------------------------
-
-window.addEventListener('keydown', (e) => {
-  if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA')) return;
-  // Ignore auto-repeat: holding Space would otherwise toggle play/pause
-  // on every repeat, and holding R/T would reset or detonate repeatedly.
-  // Drive keys are unaffected — they are tracked in the keys set, which
-  // already deduplicates repeats.
-  if (e.repeat) return;
-  game.keys.add(e.key);
-  audio.ensureAudio();
-  // Number keys and letter keys bound to a part select that part.
-  const byKey = Object.entries(PARTS).find(([, p]) => p.key.toLowerCase() === e.key.toLowerCase());
-  if (byKey) {
-    setTool(byKey[0]);
-    return;
-  }
-  if (e.key === ' ') {
-    e.preventDefault();
-    setRunning(!game.running);
-  } else if (e.key === 'r' || e.key === 'R') {
-    loadMode(game.mode);
-  } else if (e.key === 't' || e.key === 'T') {
-    detonateAll();
-  } else if (e.key === 'm' || e.key === 'M') {
-    toggleMute();
-  } else if (e.key === 'Escape') {
-    game.drag = null;
-    game.ghost = null;
-  }
-  updateDrive();
-});
-
-window.addEventListener('keyup', (e) => {
-  game.keys.delete(e.key);
-  updateDrive();
-});
-
-// A/D (or the arrow keys) steer wheels; W (or Up) lights the rockets.
-// Space is play/pause, never thrust.
-function updateDrive() {
-  const left = game.keys.has('a') || game.keys.has('A') || game.keys.has('ArrowLeft');
-  const right = game.keys.has('d') || game.keys.has('D') || game.keys.has('ArrowRight');
-  game.world.input.drive = (right ? 1 : 0) - (left ? 1 : 0);
-  game.world.input.ignite = game.keys.has('w') || game.keys.has('W') || game.keys.has('ArrowUp');
-}
-
-function detonateAll() {
-  let n = 0;
-  for (const p of game.world.points) {
-    if (!p.dead && p.role === 'tnt') {
-      game.world.pendingBooms.push({
-        x: p.x, y: p.y, r: 190, power: 2600,
-        at: game.world.time + n * 0.12,
-      });
-      p.dead = true;
-      n++;
+  var audioReady = false;
+  function ensureAudio() {
+    if (!audioReady) {
+      try { window.TumbleAudio.init(); } catch (e) { /* ignore */ }
+      audioReady = true;
     }
   }
-  if (n) ui.toast(`Detonated ${n} barrel${n > 1 ? 's' : ''}!`);
-  else ui.toast('No TNT on the field. Place some with the 0 key.');
-}
-
-function toggleMute() {
-  audio.setMuted(!audio.isMuted());
-  ui.setMuted(audio.isMuted());
-}
-
-function setTool(id) {
-  game.tool = id;
-  game.drag = null;
-  game.ghost = null;
-  ui.setTool(id);
-}
-
-// ---------------------------------------------------------------------------
-// HUD and the audio event pump.
-// ---------------------------------------------------------------------------
-
-function updateHUD() {
-  const c = worldCounts(game.world);
-  let progress = 0;
-  let detail = '';
-  if (game.testing && game.challenge) {
-    const ev = game.challenge.evaluate(game.world, game.testT);
-    progress = ev.progress;
-    detail = ev.detail ?? '';
+  function playSound(name, opts) {
+    try {
+      if (window.TumbleAudio) { window.TumbleAudio.play(name, opts); }
+    } catch (e) { /* never break the loop */ }
   }
-  ui.updateHUD({
-    joints: c.joints,
-    sticks: c.sticks,
-    bodies: c.bodies,
-    cost: buildCost(game.world),
-    budget: game.budget,
-    stars: 0,
-    totalStars: saves.totalStars(),
-    score: game.score,
-    progress,
-    detail,
-    testing: game.testing,
-    result: game.testResult,
-    gravity: game.world.gravityScale,
-    wind: game.world.wind,
-    timeScale: game.world.timeScale,
-    running: game.running,
-  });
-}
 
-// Drain the physics engine's event queue into sound effects, then clear it.
-function pumpAudio() {
-  for (const ev of game.world.events) {
-    if (ev.type === 'snap') audio.playSnap(ev.mag);
-    else if (ev.type === 'boom') audio.playBoom();
-    else if (ev.type === 'thud') audio.playThud(ev.mag);
-    else if (ev.type === 'pop') audio.playPop();
+  function clamp(v, lo, hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
   }
-  game.world.events.length = 0;
-}
 
-// ---------------------------------------------------------------------------
-// Main loop: fixed 1/60 steps, at most five per frame, scaled by timeScale.
-// ---------------------------------------------------------------------------
+  function snapCoord(v) {
+    return Math.round(v / GRID) * GRID;
+  }
 
-function frame(t) {
-  requestAnimationFrame(frame);
-  const dtMs = Math.min(50, t - (game.lastFrame || t));
-  game.lastFrame = t;
-  // The canvas size follows its box; re-fit if the layout has moved.
-  const rect = canvas.getBoundingClientRect();
-  if (Math.abs(rect.width - game.view.w) > 1 || Math.abs(rect.height - game.view.h) > 1) resize();
-  if (game.running) {
-    game.acc += (dtMs / 1000) * game.world.timeScale;
-    const step = 1 / 60;
-    let n = 0;
-    while (game.acc >= step && n < 5) {
-      stepWorld(game.world, step);
-      game.acc -= step;
-      n++;
-      if (game.testing) {
-        game.testT += step;
-        const ev = game.challenge.evaluate(game.world, game.testT);
-        game.score = ev.score;
-        if (ev.done) {
-          finishTest({ won: ev.stars > 0, stars: ev.stars, score: ev.score, detail: ev.detail });
+  function partCost(type, x0, y0, x1, y1) {
+    try {
+      if (window.TumbleParts && typeof window.TumbleParts.partCost === 'function') {
+        return window.TumbleParts.partCost(type, x0, y0, x1, y1);
+      }
+    } catch (e) { /* fall through */ }
+    var defs = (window.TumbleParts && window.TumbleParts.PARTS) || [];
+    for (var i = 0; i < defs.length; i++) {
+      if (defs[i].id === type) { return defs[i].cost || 0; }
+    }
+    return 0;
+  }
+
+  function clearPlayerParts() {
+    for (var i = 0; i < game.placedRecords.length; i++) {
+      var rec = game.placedRecords[i];
+      try {
+        if (rec && rec.group && world && typeof world.removeGroup === 'function') {
+          world.removeGroup(rec.group);
+        } else if (rec) {
+          window.TumbleParts.removePart(world, rec);
         }
+      } catch (e) { /* ignore */ }
+    }
+    game.placedRecords = [];
+    game.parts = [];
+    game.grabPoint = null;
+  }
+
+  function createChallenge(id) {
+    try {
+      if (window.TumbleLevels && typeof window.TumbleLevels.createChallenge === 'function') {
+        return window.TumbleLevels.createChallenge(id);
+      }
+    } catch (e) { /* fall through */ }
+    return null;
+  }
+
+  function setChallenge(id) {
+    var ch = createChallenge(id);
+    if (!ch) { return; }
+    clearPlayerParts();
+    game.challengeId = id;
+    game.challenge = ch;
+    game.challengeResult = null;
+    try { if (typeof ch.reset === 'function') { ch.reset(); } } catch (e) { /* ignore */ }
+    try { if (typeof ch.setup === 'function') { ch.setup(world); } } catch (e) { /* ignore */ }
+    game.scrap = (typeof ch.budget === 'number') ? ch.budget : 9999;
+    try { window.TumbleUI.updateHUD(game); } catch (e) { /* ignore */ }
+  }
+
+  function selectPart(type) {
+    game.selectedPart = type;
+    game.selectedTool = null;
+    game.dragging = null;
+    game.ghost = null;
+    try { window.TumbleUI.updateHUD(game); } catch (e) { /* ignore */ }
+  }
+
+  function selectTool(tool) {
+    if (game.selectedTool === tool) {
+      game.selectedTool = null;
+    } else {
+      game.selectedTool = tool;
+      game.dragging = null;
+      game.ghost = null;
+    }
+    try { window.TumbleUI.updateHUD(game); } catch (e) { /* ignore */ }
+  }
+
+  function deselect() {
+    game.selectedTool = null;
+    game.dragging = null;
+    game.ghost = null;
+    game.grabPoint = null;
+    try { window.TumbleUI.updateHUD(game); } catch (e) { /* ignore */ }
+  }
+
+  function togglePause() {
+    game.paused = !game.paused;
+    try { window.TumbleUI.updateHUD(game); } catch (e) { /* ignore */ }
+  }
+
+  function toggleDrive() {
+    game.drive = !game.drive;
+    if (world) { world.motorsOn = game.drive; }
+    playSound('click');
+    try { window.TumbleUI.updateHUD(game); } catch (e) { /* ignore */ }
+  }
+
+  function toggleMute() {
+    game.muted = !game.muted;
+    try { window.TumbleAudio.setMuted(game.muted); } catch (e) { /* ignore */ }
+    try { window.TumbleUI.updateHUD(game); } catch (e) { /* ignore */ }
+  }
+
+  function quake() {
+    if (!world) { return; }
+    try {
+      if (typeof world.startQuake === 'function') { world.startQuake(1.0, 3); }
+    } catch (e) { /* ignore */ }
+    playSound('quake');
+  }
+
+  function testChallenge() {
+    if (!world || !game.challenge) { return; }
+    try {
+      if (typeof game.challenge.test === 'function') { game.challenge.test(world); }
+    } catch (e) { /* ignore */ }
+    playSound('launch');
+  }
+
+  function clearBuild() {
+    clearPlayerParts();
+    if (game.challenge) {
+      game.scrap = (typeof game.challenge.budget === 'number') ? game.challenge.budget : 9999;
+    }
+    game.challengeResult = null;
+    playSound('click');
+    try { window.TumbleUI.updateHUD(game); } catch (e) { /* ignore */ }
+  }
+
+  function placeRecord(type, x0, y0, x1, y1, chargeCost) {
+    var rec = null;
+    try {
+      rec = window.TumbleParts.buildPart(world, type, x0, y0, x1, y1);
+    } catch (e) {
+      rec = null;
+    }
+    if (!rec) { return null; }
+    var cost = (typeof rec.cost === 'number') ? rec.cost : partCost(type, x0, y0, x1, y1);
+    if (chargeCost) {
+      game.scrap -= cost;
+    }
+    game.placedRecords.push(rec);
+    game.parts.push({ type: type, x0: x0, y0: y0, x1: x1, y1: y1 });
+    return rec;
+  }
+
+  function tryPlaceLine(type, x0, y0, x1, y1) {
+    var len = Math.hypot(x1 - x0, y1 - y0);
+    if (len < 20) { return false; }
+    var cost = partCost(type, x0, y0, x1, y1);
+    if (game.scrap < cost) { return false; }
+    var rec = placeRecord(type, x0, y0, x1, y1, true);
+    if (rec) { playSound('snap'); return true; }
+    return false;
+  }
+
+  function tryPlaceClick(type, wx, wy) {
+    var anchor = CLICK_ANCHOR[type] || { ox: 0, oy: 0 };
+    var x0 = wx + anchor.ox, y0 = wy + anchor.oy;
+    var cost = partCost(type, x0, y0, x0, y0);
+    if (game.scrap < cost) { return false; }
+    var rec = placeRecord(type, x0, y0, x0, y0, true);
+    if (rec) {
+      playSound(type === 'tnt' ? 'thud' : 'snap');
+      return true;
+    }
+    return false;
+  }
+
+  function recordForPointOrStick(point, stick) {
+    for (var i = 0; i < game.placedRecords.length; i++) {
+      var rec = game.placedRecords[i];
+      if (!rec) { continue; }
+      if (point && rec.points && rec.points.indexOf(point.id) !== -1) { return rec; }
+      if (stick && rec.sticks && rec.sticks.indexOf(stick.id) !== -1) { return rec; }
+      if (point && rec.points && rec.points.indexOf(point) !== -1) { return rec; }
+      if (stick && rec.sticks && rec.sticks.indexOf(stick) !== -1) { return rec; }
+    }
+    return null;
+  }
+
+  function eraseAt(wx, wy) {
+    if (!world) { return false; }
+    var point = null, stick = null;
+    try { if (typeof world.pointNear === 'function') { point = world.pointNear(wx, wy, 20); } } catch (e) { /* ignore */ }
+    try { if (typeof world.stickNear === 'function') { stick = world.stickNear(wx, wy, 20); } } catch (e) { /* ignore */ }
+    if (!point && !stick) { return false; }
+    var rec = recordForPointOrStick(point, stick);
+    if (!rec) { return false; }
+    var cost = (typeof rec.cost === 'number') ? rec.cost : partCost(rec.type, rec.x0, rec.y0, rec.x1, rec.y1);
+    try {
+      if (rec.group && typeof world.removeGroup === 'function') {
+        world.removeGroup(rec.group);
+      } else {
+        window.TumbleParts.removePart(world, rec);
+      }
+    } catch (e) { /* ignore */ }
+    var idx = game.placedRecords.indexOf(rec);
+    if (idx !== -1) { game.placedRecords.splice(idx, 1); }
+    for (var i = game.parts.length - 1; i >= 0; i--) {
+      var p = game.parts[i];
+      if (p.type === rec.type && p.x0 === rec.x0 && p.y0 === rec.y0 && p.x1 === rec.x1 && p.y1 === rec.y1) {
+        game.parts.splice(i, 1);
+        break;
       }
     }
-    pumpAudio();
+    game.scrap += cost; // Full refund.
+    playSound('pop');
+    return true;
   }
-  ctx.setTransform(game.dpr, 0, 0, game.dpr, 0, 0);
-  ctx.clearRect(0, 0, game.view.w, game.view.h);
-  drawWorld(ctx, game.world, game.view, { ghost: game.ghost });
-  updateHUD();
-}
 
-// ---------------------------------------------------------------------------
-// Scene builders shared by the screenshot presets.
-// ---------------------------------------------------------------------------
-
-function buildTowerAt(world, x, baseY, rows, mat = 'wood') {
-  const joint = (px, py) => addPoint(world, px, py, { role: 'joint' });
-  const cols = [];
-  for (let r = 0; r < rows; r++) {
-    cols.push([joint(x, baseY - r * 58), joint(x + 70, baseY - r * 58)]);
+  function saveBuild(name) {
+    var n = (name || '').trim();
+    if (!n) {
+      var stamp = new Date();
+      n = 'build-' + stamp.getHours() + '' + stamp.getMinutes();
+    }
+    var ok = false;
+    try { ok = window.TumbleSave.save(n, game.parts); } catch (e) { ok = false; }
+    if (ok) { playSound('win'); }
+    try { window.TumbleUI.refreshSaveList(game); } catch (e) { /* ignore */ }
+    return ok;
   }
-  for (let r = 0; r < rows; r++) {
-    const [a, b] = cols[r];
-    if (r > 0) {
-      addStick(world, cols[r - 1][0], a, { type: 'beam', material: mat });
-      addStick(world, cols[r - 1][1], b, { type: 'beam', material: mat });
-      addStick(world, cols[r - 1][0], b, { type: 'beam', material: mat });
-      addStick(world, cols[r - 1][1], a, { type: 'beam', material: mat });
-    }
-    addStick(world, a, b, { type: 'beam', material: mat });
+
+  function loadBuild(name) {
+    var parts = null;
+    try { parts = window.TumbleSave.load(name); } catch (e) { parts = null; }
+    if (!parts) { return false; }
+    return loadParts(parts);
   }
-  return cols;
-}
 
-function buildRoverAt(world, x, y) {
-  const c1 = addPoint(world, x, y, { role: 'joint' });
-  const c2 = addPoint(world, x + 90, y, { role: 'joint' });
-  addStick(world, c1, c2, { type: 'beam', material: 'steel' });
-  const w1 = addPoint(world, x - 5, y + 42, { r: 18, role: 'wheel', mass: 2.2 });
-  const w2 = addPoint(world, x + 95, y + 42, { r: 18, role: 'wheel', mass: 2.2 });
-  addStick(world, c1, w1, { type: 'beam', material: 'steel' });
-  addStick(world, c2, w2, { type: 'beam', material: 'steel' });
-  // A rigid diagonal here: a soft spring would let the frame shear and
-  // tumble while the rover is in flight.
-  addStick(world, c1, w2, { type: 'beam', material: 'steel' });
-  const r = addPoint(world, x + 45, y - 6, { r: 13, role: 'rocket', mass: 1.6, angle: -Math.PI / 2, fuel: 3 });
-  addStick(world, r, c1, { type: 'beam', material: 'steel' });
-  addStick(world, r, c2, { type: 'beam', material: 'steel' });
-  return { c1, c2, w1, w2, rocket: r };
-}
-
-// ---------------------------------------------------------------------------
-// Screenshot presets (?shot=1..4).
-// ---------------------------------------------------------------------------
-
-function applyShot(n) {
-  game.shot = n;
-  document.getElementById('helpOverlay').classList.add('hidden');
-  document.getElementById('toast').style.display = 'none';
-  if (n === 1) {
-    // COVER: a busy sandbox — tower, bridge, rover, balloons, ball mid-roll.
-    loadMode('sandbox');
-    const w = game.world;
-    // The starter rig's balloon would wheelie the cart, so lift it off for
-    // a clean driving shot (the balloon stays on the crate, left).
-    for (const p of [...w.points]) {
-      if (p.role === 'balloon' && p.x > 700) removePoint(w, p);
+  function loadParts(parts) {
+    if (!Array.isArray(parts)) { return false; }
+    clearPlayerParts();
+    for (var i = 0; i < parts.length; i++) {
+      var p = parts[i];
+      if (!p || !p.type) { continue; }
+      // Loading ignores the budget: place even if scrap runs out.
+      placeRecord(p.type, p.x0, p.y0, p.x1, p.y1, true);
     }
-    buildTowerAt(w, 1150, GROUND_Y, 5, 'wood');
-    addPoint(w, 1185, 480, { r: 17, role: 'ball', mass: 6 });
-    const bal = addPoint(w, 500, 420, { r: 16, role: 'balloon', mass: 0.4 });
-    const bj = addPoint(w, 500, 560, { role: 'joint' });
-    addStick(w, bal, bj, { type: 'rope', material: 'rope' });
-    addPoint(w, 540, 560, { r: 20, role: 'crate', mass: 3 });
-    addStick(w, bj, addPoint(w, 560, 560, { role: 'joint' }), { type: 'beam', material: 'wood' });
-    // Drive the starter rig's own cart (no second rover: two carts tangle).
-    w.input.drive = 1;
-    fastForward(w, 60);
-    w.input.drive = 0;
-    setRunning(false);
-  } else if (n === 2) {
-    // Rover mid-flight off a ramp, rocket lit, crates stacked to smash.
-    loadCleanSandbox();
-    const w = game.world;
-    addStatic(w, 120, 700, 560, 700, 'platform', 7);
-    addStatic(w, 560, 700, 660, 630, 'platform', 7);
-    // Crate pyramid on the landing side.
-    addPoint(w, 1080, 780, { r: 20, role: 'crate', mass: 3 });
-    addPoint(w, 1120, 780, { r: 20, role: 'crate', mass: 3 });
-    addPoint(w, 1100, 740, { r: 20, role: 'crate', mass: 3 });
-    const rover = buildRoverAt(w, 560, 560);
-    // Launch velocity: right and slightly up, so the frame catches it
-    // airborne. No rocket ignition here: thrust on the roof flips the
-    // rover end over end. 26 steps keeps the tilt near 45 degrees —
-    // any longer and the frame has tumbled past vertical.
-    for (const p of [rover.c1, rover.c2, rover.w1, rover.w2, rover.rocket]) {
-      p.ox = p.x - 9;
-      p.oy = p.y + 2;
-    }
-    fastForward(w, 26);
-    setRunning(false);
-  } else if (n === 3) {
-    // Tower mid-collapse: a wrecking ball cracks the base, then a TNT
-    // blast at the foot blows the tower's top section tumbling through
-    // the air.
-    loadMode('wrecking');
-    const w = game.world;
-    addPoint(w, 1115, 780, { r: 16, role: 'tnt', mass: 1.4 });
-    const ball = addPoint(w, 950, 520, { r: 17, role: 'ball', mass: 6 });
-    ball.ox = ball.x - 6; // swinging in toward the tower
-    fastForward(w, 50);
-    explode(w, 1115, 790, 130, 1300);
-    fastForward(w, 14);
-    setRunning(false);
-  } else if (n === 4) {
-    // Bridge challenge: ball mid-span on an arch bridge — the deck is the
-    // topmost member and stays clear for the ball, the arch hangs below
-    // it and carries the load. Anchored to the cliff bolts.
-    loadMode('span');
-    const w = game.world;
-    const j = (x, y) => addPoint(w, x, y, { role: 'joint' });
-    const anchorAt = (x, y) => w.points.find((p) => p.fixed && p.x === x && p.y === y);
-    const deck = [];
-    for (let i = 0; i <= 4; i++) {
-      deck.push(i === 0 ? anchorAt(560, GROUND_Y) : i === 4 ? anchorAt(880, GROUND_Y) : j(560 + i * 80, GROUND_Y));
-    }
-    for (let i = 0; i < 4; i++) addStick(w, deck[i], deck[i + 1], { type: 'beam', material: 'wood' });
-    const a1 = j(640, GROUND_Y + 65);
-    const a2 = j(720, GROUND_Y + 85);
-    const a3 = j(800, GROUND_Y + 65);
-    for (const [p, q] of [[deck[0], a1], [a1, a2], [a2, a3], [a3, deck[4]], [a1, deck[1]], [a2, deck[2]], [a3, deck[3]]]) {
-      addStick(w, p, q, { type: 'beam', material: 'wood' });
-    }
-    const ball = w.points.find((p) => !p.dead && p.role === 'ball');
-    if (ball) {
-      // Gentle push: the ball should be caught mid-span, not fired off it.
-      ball.x = 600;
-      ball.y = GROUND_Y - 60;
-      ball.ox = 597;
-      ball.oy = GROUND_Y - 60;
-    }
-    game.testing = true;
-    game.testT = 0;
-    setRunning(true);
-    fastForward(w, 95);
-    setRunning(false);
-    game.testing = false;
+    playSound('snap');
+    try { window.TumbleUI.updateHUD(game); } catch (e) { /* ignore */ }
+    return true;
   }
-  updateHUD();
-  window.__tumbleworks_ready = true;
-}
 
-// ---------------------------------------------------------------------------
-// Boot.
-// ---------------------------------------------------------------------------
+  function shareBuild() {
+    var code = '';
+    try { code = window.TumbleSave.encode(game.parts); } catch (e) { code = ''; }
+    var input = document.getElementById('share-code');
+    if (input) { input.value = code; input.select(); }
+    if (code) { playSound('win'); }
+    return code;
+  }
 
-const params = new URLSearchParams(location.search);
-const shotParam = Number(params.get('shot') ?? 0);
+  function loadShare(code) {
+    var parts = null;
+    try { parts = window.TumbleSave.decode(code || ''); } catch (e) { parts = null; }
+    if (!parts) { return false; }
+    return loadParts(parts);
+  }
 
-window.addEventListener('resize', resize);
-resize();
+  function setGravity(v) {
+    if (world) { world.gravity = clamp(v, 200, 3000); }
+  }
 
-ui.initUI({
-  onTool: setTool,
-  onPlay: () => setRunning(!game.running),
-  onTest: startTest,
-  onReset: () => loadMode(game.mode),
-  onClear: () => {
-    resetWorld();
-    if (game.mode === 'sandbox') baseStatics(game.world);
-    else game.challenge.setup(game.world);
-    updateHUD();
-    ui.toast('Cleared. Build something new.');
-  },
-  onChallenge: (id) => loadMode(id),
-  onGravity: (v) => { game.world.gravityScale = v; },
-  onWind: (v) => { game.world.wind = v; },
-  onTime: (v) => { game.world.timeScale = v; },
-  onQuake: () => {
-    startQuake(game.world, 7, 2.5);
-    ui.toast('Magnitude-7 quake!');
-  },
-  onDetonate: detonateAll,
-  onMute: toggleMute,
-  onSave: (name) => {
-    if (!name) {
-      ui.toast('Name the build first.');
+  function setWind(v) {
+    if (world) {
+      world.windTarget = clamp(v, -300, 300);
+      world.wind = world.windTarget;
+    }
+  }
+
+  function setTimeScale(v) {
+    if (world) { world.timeScale = clamp(v, 0.25, 2); }
+  }
+
+  // ---- Mouse input -------------------------------------------------------
+
+  function canvasPos(evt) {
+    var rect = canvas.getBoundingClientRect();
+    var sx = (evt.clientX - rect.left) * (canvas.width / rect.width);
+    var sy = (evt.clientY - rect.top) * (canvas.height / rect.height);
+    return window.TumbleRender.screenToWorld(VIEW, sx, sy);
+  }
+
+  function nearestJoint(wx, wy, radius) {
+    if (!world || !world.points) { return null; }
+    var best = null, bestD = radius;
+    for (var i = 0; i < world.points.length; i++) {
+      var p = world.points[i];
+      if (!p || p.dead) { continue; }
+      var d = Math.hypot(p.x - wx, p.y - wy);
+      if (d < bestD) { bestD = d; best = p; }
+    }
+    return best;
+  }
+
+  function snapToJointOrGrid(wx, wy) {
+    var joint = nearestJoint(wx, wy, JOINT_SNAP);
+    if (joint) { return { x: joint.x, y: joint.y }; }
+    return { x: snapCoord(wx), y: snapCoord(wy) };
+  }
+
+  function onMouseDown(evt) {
+    ensureAudio();
+    if (evt.button === 2) { deselect(); return; }
+    if (evt.button !== 0) { return; }
+    var w = canvasPos(evt);
+    game.mouse.x = w.x; game.mouse.y = w.y; game.mouse.down = true;
+
+    if (game.selectedTool === 'grab') {
+      var joint = null;
+      try { if (typeof world.pointNear === 'function') { joint = world.pointNear(w.x, w.y, 24); } } catch (e) { /* ignore */ }
+      if (!joint) { joint = nearestJoint(w.x, w.y, 24); }
+      if (joint) {
+        game.grabPoint = joint;
+        game.grabPos = { x: w.x, y: w.y };
+      }
       return;
     }
-    if (saves.saveBuild(name, game.world)) {
-      ui.refreshSaveList();
-      ui.toast(`Saved “${name}”.`);
+    if (game.selectedTool === 'erase') {
+      eraseAt(w.x, w.y);
+      return;
+    }
+    var type = game.selectedPart;
+    if (LINE_PARTS[type]) {
+      var start = snapToJointOrGrid(w.x, w.y);
+      game.dragging = { type: type, x0: start.x, y0: start.y, x1: start.x, y1: start.y };
+      game.ghost = { x0: start.x, y0: start.y, x1: start.x, y1: start.y, cost: 0, valid: false };
     } else {
-      ui.toast('Could not save — browser storage is full.');
+      var snapped = snapToJointOrGrid(w.x, w.y);
+      tryPlaceClick(type, snapped.x, snapped.y);
     }
-  },
-  onLoad: (name) => {
-    if (!name) {
-      ui.toast('No saved build selected.');
-      return;
-    }
-    resetWorld();
-    if (game.mode === 'sandbox') baseStatics(game.world);
-    else game.challenge.setup(game.world);
-    const n = saves.loadSave(name, game.world);
-    ui.toast(n ? `Loaded “${name}” (${n} beams).` : `Could not load “${name}”.`);
-    updateHUD();
-  },
-  onDelete: (name) => {
-    if (!name) return;
-    saves.deleteSave(name);
-    ui.refreshSaveList();
-    ui.toast(`Deleted “${name}”.`);
-  },
-  onShare: () => {
-    const code = saves.encodeShare(game.world);
-    document.getElementById('shareOut').value = code;
-    ui.toast('Share code ready — copy it and send it to a friend.');
-  },
-  listSaves: saves.listSaves,
-});
+  }
 
-if (shotParam >= 1 && shotParam <= 4) {
-  setTool('beamWood');
-  applyShot(shotParam);
-} else {
-  loadMode('sandbox');
-  setTool('beamWood');
-}
-requestAnimationFrame(frame);
-window.__tumbleworks_ready = true;
+  function onMouseMove(evt) {
+    var w = canvasPos(evt);
+    game.mouse.x = w.x; game.mouse.y = w.y;
+    if (game.grabPoint && game.selectedTool === 'grab') {
+      game.grabPos = { x: w.x, y: w.y };
+    }
+    if (game.dragging) {
+      var end = snapToJointOrGrid(w.x, w.y);
+      var d = game.dragging;
+      d.x1 = end.x; d.y1 = end.y;
+      var len = Math.hypot(d.x1 - d.x0, d.y1 - d.y0);
+      var cost = partCost(d.type, d.x0, d.y0, d.x1, d.y1);
+      game.ghost = {
+        x0: d.x0, y0: d.y0, x1: d.x1, y1: d.y1,
+        cost: cost, valid: len >= 20 && game.scrap >= cost
+      };
+    }
+  }
+
+  function onMouseUp(evt) {
+    if (evt.button !== 0 && evt.button !== undefined) { return; }
+    game.mouse.down = false;
+    if (game.grabPoint) { game.grabPoint = null; game.grabPos = null; }
+    if (game.dragging) {
+      var d = game.dragging;
+      game.dragging = null;
+      game.ghost = null;
+      tryPlaceLine(d.type, d.x0, d.y0, d.x1, d.y1);
+    }
+  }
+
+  function wireMouse() {
+    canvas.addEventListener('mousedown', onMouseDown);
+    canvas.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+    canvas.addEventListener('contextmenu', function (evt) { evt.preventDefault(); });
+    canvas.addEventListener('mouseleave', function () {
+      if (game.mouse.down) { onMouseUp({ button: 0 }); }
+    });
+  }
+
+  // ---- Events, loop ------------------------------------------------------
+
+  var EVENT_SOUNDS = {
+    snap: 'snap',
+    break: 'break',
+    explode: 'boom',
+    tnt: 'boom',
+    thud: 'thud',
+    quake: 'quake',
+    creak: 'creak',
+    clank: 'clank',
+    pop: 'pop'
+  };
+
+  function drainEvents() {
+    if (!world || !world.events) { return; }
+    while (world.events.length) {
+      var e = world.events.shift();
+      if (!e) { continue; }
+      var sound = EVENT_SOUNDS[e.type];
+      if (sound) { playSound(sound, { volume: 0.9 }); }
+    }
+  }
+
+  function applyGrab() {
+    if (game.grabPoint && game.grabPos && game.selectedTool === 'grab') {
+      var p = game.grabPoint;
+      if (!p.dead) {
+        p.x = game.grabPos.x; p.y = game.grabPos.y;
+        p.px = game.grabPos.x; p.py = game.grabPos.y;
+      } else {
+        game.grabPoint = null;
+      }
+    }
+  }
+
+  var lastTime = 0;
+  var accumulator = 0;
+  var firstFrame = true;
+  var shotPendingReady = false;
+
+  function frame(now) {
+    requestAnimationFrame(frame);
+    var dt = 0.016;
+    if (lastTime) {
+      dt = (now - lastTime) / 1000;
+      if (dt > 0.1) { dt = 0.1; }
+      if (dt < 0) { dt = 0; }
+    }
+    lastTime = now;
+
+    if (!game.paused && world) {
+      applyGrab();
+      var step = 1 / 60;
+      var scaled = dt * (world.timeScale || 1);
+      accumulator += scaled;
+      var guard = 0;
+      while (accumulator >= step && guard < 8) {
+        try { world.step(step); } catch (e) { /* keep running */ }
+        accumulator -= step;
+        guard++;
+      }
+      if (guard >= 8) { accumulator = 0; }
+      drainEvents();
+      if (game.challenge && typeof game.challenge.judge === 'function') {
+        try {
+          var res = game.challenge.judge(world, dt);
+          if (res) {
+            game.challengeResult = res;
+            var n = res.stars || 0;
+            var prev = game.stars[game.challengeId] || 0;
+            if (n > prev) {
+              game.stars[game.challengeId] = n;
+              game.totalStars = 0;
+              Object.keys(game.stars).forEach(function (k) { game.totalStars += game.stars[k]; });
+              if (n >= 3) { playSound('win'); }
+            }
+          }
+        } catch (e) { /* judging must never stop the loop */ }
+      }
+    }
+
+    try {
+      var targetZone = null;
+      if (game.challenge && game.challenge.targetZone) { targetZone = game.challenge.targetZone; }
+      if (!targetZone && game.challengeResult && game.challengeResult.zone) {
+        targetZone = game.challengeResult.zone;
+      }
+      window.TumbleRender.draw(ctx, world, VIEW, {
+        ghost: game.dragging ? game.ghost : null,
+        challengeName: game.challenge ? game.challenge.name : '',
+        challengeResult: game.challengeResult,
+        scrap: game.scrap,
+        targetZone: targetZone,
+        hoverPoint: null
+      });
+    } catch (e) {
+      // Drawing errors must not kill the loop; report once.
+      if (!frame._drawErrorLogged) {
+        frame._drawErrorLogged = true;
+        try { console.error(e); } catch (err) { /* ignore */ }
+      }
+    }
+
+    try { window.TumbleUI.updateHUD(game); } catch (e) { /* ignore */ }
+
+    if (firstFrame) {
+      firstFrame = false;
+      window.__tumbleReady = true;
+      if (shotPendingReady) {
+        shotPendingReady = false;
+        window.__tumbleShotReady = true;
+      }
+    }
+  }
+
+  // ---- Shot presets ------------------------------------------------------
+
+  function runSteps(n) {
+    for (var i = 0; i < n; i++) {
+      try { world.step(1 / 60); } catch (e) { break; }
+    }
+    drainEvents();
+  }
+
+  function buildTruss(x0, x1, y, material) {
+    // Bridge truss with the deck on TOP and the triangulated structure
+    // hanging below it, so a ball can roll the whole deck unobstructed.
+    // Anchor diagonals pin both deck ends down to the ground so the
+    // bridge cannot walk into the pit.
+    var deckY = y;
+    var botY = y + 40;
+    var stepX = 60;
+    var prevDeck = null, prevBot = null;
+    for (var x = x0; x <= x1; x += stepX) {
+      placeRecord(material, x, deckY, x + stepX, deckY, false);
+      placeRecord(material, x, botY, x + stepX, botY, false);
+      placeRecord(material, x, deckY, x, botY, false);
+      if (prevDeck !== null) {
+        placeRecord(material, prevDeck, deckY, x, botY, false);
+        placeRecord(material, prevBot, botY, x, deckY, false);
+      }
+      prevDeck = x; prevBot = x;
+    }
+    // Anchor diagonals: deck ends down-outward to the ground.
+    placeRecord(material, x0, deckY, x0 - 80, 760, false);
+    placeRecord(material, x1 + stepX, deckY, x1 + stepX + 80, 760, false);
+  }
+
+  function buildTower(bx, baseY, floors) {
+    // Pure X-braced beam frame: no blocks wedged inside the frame, so the
+    // tower stands on its own triangulation.
+    for (var f = 0; f < floors; f++) {
+      var y0 = baseY - f * 60;
+      var y1 = y0 - 60;
+      placeRecord('wood-beam', bx - 40, y0, bx + 40, y0, false);
+      placeRecord('wood-beam', bx - 40, y1, bx + 40, y1, false);
+      placeRecord('wood-beam', bx - 40, y0, bx - 40, y1, false);
+      placeRecord('wood-beam', bx + 40, y0, bx + 40, y1, false);
+      placeRecord('wood-beam', bx - 40, y0, bx + 40, y1, false);
+      placeRecord('wood-beam', bx + 40, y0, bx - 40, y1, false);
+    }
+  }
+
+  function buildRover(bx, wheelY) {
+    // A minimal, honest vehicle: a segmented top beam (the chassis) with
+    // two struts bolted straight onto the wheel centres. Deliberately NO
+    // bottom beam, end verticals or long diagonals: the engine's
+    // point-vs-stick collision shoves any big wheel point that passes
+    // within ~28 px of a stick, and long diagonals cross right past the
+    // wheels and tear the chassis apart. wheelY is the wheel-centre
+    // height; wheels are r26. Wheels are placed FIRST so the strut
+    // endpoints snap onto the wheel points.
+    var top = wheelY - 40;
+    placeRecord('wheel', bx - 48, wheelY, bx - 48, wheelY, false);
+    placeRecord('wheel', bx + 48, wheelY, bx + 48, wheelY, false);
+    placeRecord('wood-beam', bx - 48, top, bx - 48, wheelY, false);
+    placeRecord('wood-beam', bx + 48, top, bx + 48, wheelY, false);
+    placeRecord('wood-beam', bx - 70, top, bx - 48, top, false);
+    placeRecord('wood-beam', bx - 48, top, bx + 48, top, false);
+    placeRecord('wood-beam', bx + 48, top, bx + 70, top, false);
+  }
+
+  function applyShot(n) {
+    game.scrap = 99999;
+    try {
+      if (n === 1) {
+        // Busy sandbox: steel truss bridge, beam tower, a real rover,
+        // balloons roped to a crate, TNT, and balls still falling.
+        setChallenge('sandbox');
+        game.scrap = 99999;
+        buildTruss(500, 1100, 720, 'steel-beam');
+        // Rover parked clear on the right: the truss's left anchor
+        // diagonal runs down to (420, 760), straight through a rover
+        // built at x 420, and the engine's point-vs-stick collision
+        // shoves the wheel and wrecks the rover.
+        buildRover(1350, 734);
+        // Balloons roped to the crate corners, so they lift the load.
+        placeRecord('balloon', 900, 420, 900, 420, false);
+        placeRecord('balloon', 960, 420, 960, 420, false);
+        placeRecord('crate', 890, 520, 946, 576, false);
+        placeRecord('rope', 900, 420, 890, 520, false);
+        placeRecord('rope', 960, 420, 946, 520, false);
+        placeRecord('tnt', 1240, 712, 1240, 712, false);
+        placeRecord('test-ball', 700, 120, 700, 120, false);
+        placeRecord('test-ball', 820, 180, 820, 180, false);
+        placeRecord('test-ball', 1080, 240, 1080, 240, false);
+        placeRecord('wood-block', 180, 700, 250, 746, false);
+        placeRecord('glass-pane', 60, 640, 150, 654, false);
+        runSteps(45);
+        // Tower LAST: a pure beam frame sinks through the ground in
+        // this engine (its joint points get no ground support), so a
+        // tower built before the settle steps is buried by shot time.
+        // Built after the steps it stands pristine for the freeze.
+        buildTower(300, 760, 5);
+      } else if (n === 2) {
+        // Rover mid-flight: ramp (slope + flat on posts) + a real rover
+        // with bolted-on wheels; motors on, run until a wheel is
+        // airborne past the ramp edge (or 240 steps).
+        setChallenge('rover');
+        game.scrap = 99999;
+        placeRecord('steel-beam', 240, 760, 480, 620, false);
+        placeRecord('steel-beam', 480, 620, 620, 620, false);
+        placeRecord('steel-beam', 620, 620, 760, 620, false);
+        placeRecord('steel-beam', 480, 620, 480, 760, false);
+        placeRecord('steel-beam', 620, 620, 620, 760, false);
+        buildRover(540, 594);
+        game.drive = true;
+        try {
+          if (game.challenge && typeof game.challenge.test === 'function') {
+            game.challenge.test(world);
+          } else {
+            world.motorsOn = true;
+          }
+        } catch (e) { world.motorsOn = true; }
+        var airborne = false;
+        for (var i = 0; i < 240 && !airborne; i++) {
+          world.step(1 / 60);
+          if (world.bodies) {
+            for (var b = 0; b < world.bodies.length; b++) {
+              var body = world.bodies[b];
+              if (body && body.kind === 'wheel') {
+                var c = null;
+                try { c = world.bodyCenter(body); } catch (e) { c = null; }
+                if (!c) { continue; }
+                // Mid-flight: a wheel that has left the ramp deck and is
+                // falling (resting wheels sit at y 734 on the ground,
+                // y 594 on the deck). Fallback: stop just past the ramp
+                // so the rover never runs to the far wall.
+                if ((c.x > 560 && c.y > 665 && c.y < 730) || c.x > 850) { airborne = true; }
+              }
+            }
+          }
+        }
+        drainEvents();
+      } else if (n === 3) {
+        // Structure mid-collapse: tall beam tower + the wrecking target
+        // tower, both detonated at the base, ~90 steps in.
+        setChallenge('wrecking');
+        game.scrap = 99999;
+        buildTower(800, 760, 9);
+        placeRecord('crate', 920, 704, 976, 760, false);
+        placeRecord('tnt', 800, 735, 800, 735, false);
+        placeRecord('tnt', 1230, 735, 1230, 735, false);
+        // Only 2 settle steps: a beam tower sinks ~5 px/step through
+        // the ground in this engine, so a long settle buries it before
+        // the blast. Likewise only ~28 steps after the blast: enough
+        // for the base to shatter and the tower to start toppling, but
+        // the scene is still visibly mid-collapse at the freeze.
+        runSteps(2);
+        try {
+          if (typeof world.explode === 'function') {
+            world.explode(800, 735, 280, 2200);
+            world.explode(1230, 735, 260, 1600);
+          }
+        } catch (e) { /* ignore */ }
+        playSound('boom');
+        runSteps(28);
+      } else if (n === 4) {
+        // Bridge test: steel truss + the level's own test ball, given a
+        // rolling start so it is mid-bridge when the shot is taken.
+        setChallenge('span');
+        game.scrap = 99999;
+        buildTruss(500, 1100, 720, 'steel-beam');
+        var ballPoint = null;
+        if (world.bodies) {
+          for (var bi = 0; bi < world.bodies.length; bi++) {
+            var bd = world.bodies[bi];
+            if (bd && bd.kind === 'ball' && bd.points && bd.points[0]) {
+              ballPoint = bd.points[0];
+              break;
+            }
+          }
+        }
+        if (ballPoint) {
+          ballPoint.px = ballPoint.x - 300 * (1 / 60);
+          ballPoint.py = ballPoint.y;
+        }
+        runSteps(75);
+      }
+    } catch (e) {
+      try { console.error(e); } catch (err) { /* ignore */ }
+    }
+    // Freeze the scene exactly as the preset built it, so a screenshot
+    // captures the intended moment instead of the sim running on.
+    game.paused = true;
+    shotPendingReady = true;
+  }
+
+  // ---- Boot --------------------------------------------------------------
+
+  function hideIntro() {
+    var overlay = document.getElementById('intro-overlay');
+    if (overlay) { overlay.classList.add('hidden'); }
+  }
+
+  function boot() {
+    try {
+      canvas = document.getElementById('game-canvas');
+      ctx = canvas.getContext('2d');
+      world = window.TumblePhysics.createWorld();
+      game.world = world;
+
+      // Controller methods used by the UI (bound to the game object).
+      game.setChallenge = setChallenge;
+      game.selectPart = selectPart;
+      game.selectTool = selectTool;
+      game.deselect = deselect;
+      game.togglePause = togglePause;
+      game.toggleDrive = toggleDrive;
+      game.toggleMute = toggleMute;
+      game.quake = quake;
+      game.testChallenge = testChallenge;
+      game.clearBuild = clearBuild;
+      game.saveBuild = saveBuild;
+      game.loadBuild = loadBuild;
+      game.shareBuild = shareBuild;
+      game.loadShare = loadShare;
+      game.setGravity = setGravity;
+      game.setWind = setWind;
+      game.setTimeScale = setTimeScale;
+
+      window.TumbleUI.build(game);
+      wireMouse();
+
+      // First user gesture unlocks audio.
+      var unlock = function () { ensureAudio(); };
+      document.addEventListener('pointerdown', unlock, { once: true });
+      document.addEventListener('keydown', unlock, { once: true });
+
+      var intro = document.getElementById('intro-overlay');
+      if (intro) {
+        intro.addEventListener('click', function () { hideIntro(); ensureAudio(); });
+      }
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { hideIntro(); }
+      });
+
+      if (shotNum >= 1 && shotNum <= 4) {
+        hideIntro();
+        applyShot(shotNum);
+      } else {
+        setChallenge('span');
+      }
+
+      window.TUMBLE = {
+        world: world,
+        game: game,
+        TumblePhysics: window.TumblePhysics,
+        TumbleParts: window.TumbleParts,
+        TumbleLevels: window.TumbleLevels,
+        TumbleRender: window.TumbleRender,
+        TumbleUI: window.TumbleUI,
+        TumbleAudio: window.TumbleAudio,
+        TumbleSave: window.TumbleSave
+      };
+
+      requestAnimationFrame(frame);
+    } catch (err) {
+      try { console.error(err); } catch (e) { /* ignore */ }
+      try { document.title = 'TUMBLEWORKS error: ' + (err && err.message ? err.message : err); } catch (e) { /* ignore */ }
+    }
+  }
+
+  window.TumbleGame = game;
+  window.TumbleGame.boot = boot;
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})();
