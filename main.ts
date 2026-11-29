@@ -29,6 +29,13 @@ const caps: DossierCaps = {
 };
 
 mkdirSync(out, { recursive: true });
+
+// Fail fast, with a readable message, when the game itself is not here:
+// cpSync would otherwise throw a bare ENOENT mid-copy.
+if (!existsSync(join(here, 'game'))) {
+  console.error('main.ts: game/ is missing beside main.ts — nothing to hand in');
+  process.exit(1);
+}
 cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
 mkdirSync(join(out, 'screenshots'), { recursive: true });
 if (existsSync(join(here, 'screenshots'))) {
