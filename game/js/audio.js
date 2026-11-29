@@ -1,136 +1,196 @@
-// audio.js — every sound in Tumbleworks is synthesized live with WebAudio:
-// oscillator tones plus filtered noise, no audio files, nothing to
-// download, nothing to license. Wood knocks, steel pings, rope creaks,
-// glass shatters, TNT booms and a little fanfare when a challenge is won.
-//
-// The AudioContext is created lazily inside ensureAudio(), which the game
-// calls from a user gesture. Every play function is a safe no-op until
-// then, and also a no-op in a headless environment with no AudioContext
-// at all — importing this module must never throw.
+(function () {
+  'use strict';
 
-let ctx = null;
-let master = null;
-let muted = false;
-let noiseBuf = null;
+  // TumbleAudio: all sound effects are synthesized with WebAudio. No audio
+  // files, no network. Every play() call is safe before init() and never
+  // throws, so the game loop can fire sounds freely.
+  var audioCtx = null;
+  var masterGain = null;
+  var mutedFlag = false;
 
-export function ensureAudio() {
-  if (ctx) {
-    if (ctx.state === 'suspended') void ctx.resume();
-    return true;
+  function ensureContext() {
+    if (audioCtx) { return audioCtx; }
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) { return null; }
+      audioCtx = new AC();
+      masterGain = audioCtx.createGain();
+      masterGain.gain.value = 0.5;
+      masterGain.connect(audioCtx.destination);
+    } catch (e) {
+      audioCtx = null;
+    }
+    return audioCtx;
   }
-  try {
-    const AC = window.AudioContext ?? window.webkitAudioContext;
-    if (!AC) return false;
-    ctx = new AC();
-    master = ctx.createGain();
-    master.gain.value = 0.5;
-    master.connect(ctx.destination);
-    // One second of white noise, reused by every noise-based sound.
-    noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 1, ctx.sampleRate);
-    const data = noiseBuf.getChannelData(0);
-    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
-    return true;
-  } catch {
-    return false;
+
+  function init() {
+    var ctx = ensureContext();
+    if (ctx && ctx.state === 'suspended') {
+      try { ctx.resume(); } catch (e) { /* ignore */ }
+    }
+    return ctx;
   }
-}
 
-export function setMuted(m) {
-  muted = m;
-  if (master) master.gain.value = m ? 0 : 0.5;
-}
-export function isMuted() { return muted; }
+  function setMuted(m) {
+    mutedFlag = !!m;
+    if (masterGain && audioCtx) {
+      try { masterGain.gain.value = mutedFlag ? 0 : 0.5; } catch (e) { /* ignore */ }
+    }
+  }
 
-// One oscillator blip with an exponential decay. slideTo bends the pitch
-// down (or up) across the note; delay schedules it in the future.
-function tone(freq, dur, type = 'sine', vol = 0.3, slideTo = null, delay = 0) {
-  if (!ctx || muted) return;
-  const t0 = ctx.currentTime + delay;
-  const o = ctx.createOscillator();
-  const g = ctx.createGain();
-  o.type = type;
-  o.frequency.setValueAtTime(freq, t0);
-  if (slideTo) o.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), t0 + dur);
-  g.gain.setValueAtTime(vol, t0);
-  g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
-  o.connect(g);
-  g.connect(master);
-  o.start(t0);
-  o.stop(t0 + dur + 0.02);
-}
+  function makeNoiseBuffer(ctx, seconds) {
+    var len = Math.max(1, Math.floor(ctx.sampleRate * seconds));
+    var buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    var data = buf.getChannelData(0);
+    for (var i = 0; i < len; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+    return buf;
+  }
 
-// A burst of filtered noise — the body of thuds, snaps and explosions.
-function noise(dur, vol = 0.3, freq = 1200, delay = 0, type = 'lowpass') {
-  if (!ctx || muted || !noiseBuf) return;
-  const t0 = ctx.currentTime + delay;
-  const src = ctx.createBufferSource();
-  src.buffer = noiseBuf;
-  src.loop = true;
-  const f = ctx.createBiquadFilter();
-  f.type = type;
-  f.frequency.value = freq;
-  const g = ctx.createGain();
-  g.gain.setValueAtTime(vol, t0);
-  g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
-  src.connect(f);
-  f.connect(g);
-  g.connect(master);
-  src.start(t0);
-  src.stop(t0 + dur + 0.02);
-}
+  // Short oscillator blip with an exponential decay envelope.
+  function tone(ctx, opts) {
+    var osc = ctx.createOscillator();
+    var gain = ctx.createGain();
+    var t = ctx.currentTime + (opts.delay || 0);
+    var dur = opts.duration || 0.15;
+    osc.type = opts.type || 'sine';
+    osc.frequency.setValueAtTime(opts.freq || 440, t);
+    if (opts.freqEnd && opts.freqEnd !== opts.freq) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(1, opts.freqEnd), t + dur);
+    }
+    if (opts.wobble) {
+      var lfo = ctx.createOscillator();
+      var lfoGain = ctx.createGain();
+      lfo.type = 'sine';
+      lfo.frequency.value = opts.wobble.rate || 9;
+      lfoGain.gain.value = opts.wobble.amount || 18;
+      lfo.connect(lfoGain);
+      lfoGain.connect(osc.frequency);
+      lfo.start(t);
+      lfo.stop(t + dur + 0.05);
+    }
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.exponentialRampToValueAtTime(opts.volume || 0.4, t + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    osc.connect(gain);
+    gain.connect(masterGain);
+    osc.start(t);
+    osc.stop(t + dur + 0.05);
+  }
 
-// Thuds and snaps fire constantly during a collapse, so both are
-// rate-limited: at most one every 70 / 90 ms, whatever the physics says.
-let lastThud = 0;
-export function playThud(mag = 0.5) {
-  const now = performance.now();
-  if (now - lastThud < 70) return;
-  lastThud = now;
-  tone(90 + Math.random() * 40, 0.12, 'sine', 0.25 * mag, 45);
-  noise(0.08, 0.15 * mag, 500);
-}
+  // Filtered noise burst.
+  function noise(ctx, opts) {
+    var dur = opts.duration || 0.2;
+    var t = ctx.currentTime + (opts.delay || 0);
+    var src = ctx.createBufferSource();
+    src.buffer = makeNoiseBuffer(ctx, dur + 0.05);
+    var filter = ctx.createBiquadFilter();
+    filter.type = opts.filterType || 'bandpass';
+    filter.frequency.setValueAtTime(opts.freq || 1000, t);
+    if (opts.freqEnd && opts.freqEnd !== opts.freq) {
+      filter.frequency.exponentialRampToValueAtTime(Math.max(10, opts.freqEnd), t + dur);
+    }
+    filter.Q.value = opts.q || 1;
+    var gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.exponentialRampToValueAtTime(opts.volume || 0.4, t + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(masterGain);
+    src.start(t);
+    src.stop(t + dur + 0.05);
+  }
 
-let lastSnap = 0;
-export function playSnap(mag = 0.6) {
-  const now = performance.now();
-  if (now - lastSnap < 90) return;
-  lastSnap = now;
-  noise(0.09, 0.3 * mag, 3200, 0, 'highpass');
-  tone(420 + Math.random() * 180, 0.07, 'square', 0.10 * mag, 140);
-}
+  var SOUNDS = {
+    click: function (ctx, o) {
+      tone(ctx, { type: 'square', freq: 760, freqEnd: 620, duration: 0.05, volume: 0.16 });
+    },
+    snap: function (ctx, o) {
+      noise(ctx, { filterType: 'bandpass', freq: 1500, q: 1.4, duration: 0.08, volume: 0.5 });
+      tone(ctx, { type: 'square', freq: 190, duration: 0.05, volume: 0.25 });
+    },
+    break: function (ctx, o) {
+      noise(ctx, { filterType: 'lowpass', freq: 900, duration: 0.18, volume: 0.55 });
+      noise(ctx, { filterType: 'bandpass', freq: 2400, q: 2, duration: 0.06, volume: 0.35 });
+      tone(ctx, { type: 'triangle', freq: 130, freqEnd: 70, duration: 0.12, volume: 0.3 });
+    },
+    boom: function (ctx, o) {
+      tone(ctx, { type: 'sine', freq: 120, freqEnd: 30, duration: 0.7, volume: 0.85 });
+      noise(ctx, { filterType: 'lowpass', freq: 500, freqEnd: 90, duration: 0.65, volume: 0.6 });
+    },
+    pop: function (ctx, o) {
+      tone(ctx, { type: 'sine', freq: 320, freqEnd: 740, duration: 0.12, volume: 0.4 });
+    },
+    thud: function (ctx, o) {
+      tone(ctx, { type: 'sine', freq: 95, freqEnd: 48, duration: 0.16, volume: 0.55 });
+      noise(ctx, { filterType: 'lowpass', freq: 300, duration: 0.08, volume: 0.25 });
+    },
+    clank: function (ctx, o) {
+      tone(ctx, { type: 'square', freq: 1180, duration: 0.07, volume: 0.16 });
+      tone(ctx, { type: 'square', freq: 1730, duration: 0.09, volume: 0.12 });
+      tone(ctx, { type: 'triangle', freq: 240, freqEnd: 180, duration: 0.1, volume: 0.3 });
+    },
+    creak: function (ctx, o) {
+      tone(ctx, {
+        type: 'sawtooth', freq: 150, freqEnd: 110, duration: 0.32, volume: 0.14,
+        wobble: { rate: 11, amount: 26 }
+      });
+    },
+    win: function (ctx, o) {
+      var notes = [523.25, 659.25, 783.99, 1046.5];
+      for (var i = 0; i < notes.length; i++) {
+        tone(ctx, { type: 'sine', freq: notes[i], duration: 0.22, volume: 0.32, delay: i * 0.11 });
+        tone(ctx, { type: 'triangle', freq: notes[i] / 2, duration: 0.2, volume: 0.12, delay: i * 0.11 });
+      }
+    },
+    launch: function (ctx, o) {
+      noise(ctx, { filterType: 'bandpass', freq: 400, freqEnd: 3200, q: 1.2, duration: 0.5, volume: 0.4 });
+      tone(ctx, { type: 'sine', freq: 180, freqEnd: 520, duration: 0.45, volume: 0.18 });
+    },
+    quake: function (ctx, o) {
+      noise(ctx, { filterType: 'lowpass', freq: 140, duration: 1.0, volume: 0.6 });
+      tone(ctx, { type: 'sine', freq: 42, freqEnd: 30, duration: 1.0, volume: 0.5 });
+      noise(ctx, { filterType: 'bandpass', freq: 300, duration: 0.4, volume: 0.2, delay: 0.15 });
+    }
+  };
 
-export function playCreak() {
-  tone(160 + Math.random() * 60, 0.35, 'sawtooth', 0.05, 90);
-}
+  function play(name, opts) {
+    try {
+      if (mutedFlag) { return; }
+      if (!audioCtx) { return; }
+      if (audioCtx.state === 'suspended') {
+        try { audioCtx.resume(); } catch (e) { /* ignore */ }
+      }
+      var fn = SOUNDS[name];
+      if (!fn) { return; }
+      var o = opts || {};
+      var volScale = (typeof o.volume === 'number') ? o.volume : 1;
+      if (volScale !== 1 && masterGain) {
+        var saved = masterGain.gain.value;
+        try { masterGain.gain.value = saved * volScale; } catch (e) { /* ignore */ }
+        fn(audioCtx, o);
+        try { masterGain.gain.value = saved; } catch (e) { /* ignore */ }
+      } else {
+        fn(audioCtx, o);
+      }
+    } catch (e) {
+      // Sound must never break the game.
+    }
+  }
 
-export function playBoom() {
-  tone(70, 0.9, 'sine', 0.7, 28);
-  noise(0.7, 0.5, 300);
-  noise(0.25, 0.3, 2400, 0, 'highpass');
-}
+  var api = {
+    init: init,
+    play: play,
+    setMuted: setMuted
+  };
+  Object.defineProperty(api, 'muted', {
+    get: function () { return mutedFlag; },
+    set: function (m) { setMuted(m); },
+    enumerable: true,
+    configurable: true
+  });
 
-export function playPop() {
-  tone(500, 0.09, 'sine', 0.25, 900);
-}
-
-export function playClick() {
-  tone(660, 0.05, 'square', 0.08, 520);
-}
-
-export function playPlace() {
-  tone(220, 0.07, 'triangle', 0.16, 180);
-  noise(0.04, 0.08, 1800, 0, 'highpass');
-}
-
-// Rising C-major arpeggio; more stars, more notes.
-export function playWin(stars = 1) {
-  const notes = [523, 659, 784, 1047];
-  const n = stars >= 3 ? 4 : stars === 2 ? 3 : 2;
-  for (let i = 0; i < n; i++) tone(notes[i], 0.22, 'triangle', 0.22, null, i * 0.11);
-  if (stars >= 3) tone(1319, 0.4, 'triangle', 0.18, null, 0.48);
-}
-
-export function playLose() {
-  tone(220, 0.3, 'sawtooth', 0.12, 110);
-  tone(165, 0.4, 'sawtooth', 0.10, 82, 0.12);
-}
+  window.TumbleAudio = api;
+})();
