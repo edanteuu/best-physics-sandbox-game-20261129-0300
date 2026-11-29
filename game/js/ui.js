@@ -1,191 +1,380 @@
-// ui.js — the DOM half of Tumbleworks: the build toolbar, the challenge
-// card, the physics sliders, the save/share panel and the toasts. The
-// canvas draws the world; this module draws everything the player clicks.
-//
-// initUI() takes a callbacks object from main.js and wires every control
-// in index.html to it. Nothing here knows about physics or scoring — it
-// only reads state handed in and calls back out.
+(function () {
+  'use strict';
 
-import { PARTS, TOOL_ORDER } from './parts.js';
-import { CHALLENGES } from './levels.js';
+  // TumbleUI: builds the toolbar, HUD, challenge panel and side panel, and
+  // keeps them fresh every frame. It never touches the physics world
+  // directly — every button calls a method on the game controller.
+  var PART_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '='];
 
-const $ = (id) => document.getElementById(id);
+  var last = {};
+  var els = {};
+  var gameRef = null;
+  var challengeButtons = {};
+  var partButtons = {};
+  var toolButtons = {};
 
-let cb = null;
+  function el(id) {
+    return document.getElementById(id);
+  }
 
-// Attach a listener only when the element actually exists, so a missing
-// id degrades to a dead button instead of a boot crash.
-function on(id, event, fn) {
-  const el = $(id);
-  if (el) el.addEventListener(event, fn);
-}
-
-export function initUI(callbacks) {
-  cb = callbacks;
-  buildToolbar();
-  buildChallengeSelect();
-  on('btnPlay', 'click', () => cb.onPlay());
-  on('btnTest', 'click', () => cb.onTest());
-  on('btnReset', 'click', () => cb.onReset());
-  on('btnClear', 'click', () => cb.onClear());
-  on('btnMute', 'click', () => cb.onMute());
-  on('btnQuake', 'click', () => cb.onQuake());
-  on('btnBoom', 'click', () => cb.onDetonate());
-  on('btnHelp', 'click', () => $('helpOverlay')?.classList.remove('hidden'));
-  on('helpClose', 'click', () => $('helpOverlay')?.classList.add('hidden'));
-  on('challengeSelect', 'change', (e) => cb.onChallenge(e.target.value));
-  on('gravityRange', 'input', (e) => cb.onGravity(Number(e.target.value)));
-  on('windRange', 'input', (e) => cb.onWind(Number(e.target.value)));
-  on('timeRange', 'input', (e) => cb.onTime(Number(e.target.value)));
-  on('btnSave', 'click', () => cb.onSave($('saveName').value.trim()));
-  on('btnLoad', 'click', () => cb.onLoad($('saveList').value));
-  on('btnDelete', 'click', () => cb.onDelete($('saveList').value));
-  on('btnShare', 'click', () => cb.onShare());
-  on('btnCopyShare', 'click', () => {
-    const out = $('shareOut');
-    out.select();
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(out.value).catch(() => document.execCommand('copy'));
-    } else {
-      document.execCommand('copy');
+  function setText(node, value) {
+    if (node && node._lastText !== value) {
+      node._lastText = value;
+      node.textContent = value;
     }
-    toast('Share code copied — paste it to a friend.');
-  });
-  refreshSaveList();
-}
-
-function buildToolbar() {
-  const bar = $('toolbar');
-  bar.innerHTML = '';
-  for (const id of TOOL_ORDER) {
-    const p = PARTS[id];
-    const b = document.createElement('button');
-    b.className = 'tool';
-    b.dataset.tool = id;
-    b.title = `${p.name} — ${p.blurb}`;
-    b.innerHTML = `<span class="tool-ico">${toolIcon(id)}</span>`
-      + `<span class="tool-name">${p.name}</span>`
-      + `<span class="tool-key">${p.key}</span>`
-      + `<span class="tool-cost">${p.cost ? `${p.cost} scrap` : 'free'}</span>`;
-    b.addEventListener('click', () => cb.onTool(id));
-    bar.appendChild(b);
   }
-  const hint = document.createElement('div');
-  hint.className = 'tool-hint';
-  hint.id = 'toolHint';
-  bar.appendChild(hint);
-}
 
-function toolIcon(id) {
-  // Tiny inline glyphs, drawn as text — no image files to load.
-  return {
-    grab: '✋', beamWood: '🪵', beamSteel: '▬', rope: '〰', spring: '∿',
-    wheel: '◉', balloon: '🎈', rocket: '🚀', block: '▣', glass: '◇',
-    tnt: '🧨', ball: '●', crate: '▤', erase: '⌫',
-  }[id] ?? '•';
-}
-
-function buildChallengeSelect() {
-  const sel = $('challengeSelect');
-  const free = document.createElement('option');
-  free.value = 'sandbox';
-  free.textContent = '★ Free Sandbox — build anything';
-  sel.appendChild(free);
-  for (const c of CHALLENGES) {
-    const o = document.createElement('option');
-    o.value = c.id;
-    o.textContent = `${c.n}. ${c.name} — ${c.goal}`;
-    sel.appendChild(o);
+  function setWidth(node, pct) {
+    var v = String(pct);
+    if (node && node._lastWidth !== v) {
+      node._lastWidth = v;
+      node.style.width = v + '%';
+    }
   }
-}
 
-export function refreshSaveList() {
-  const sel = $('saveList');
-  const names = Object.keys(cb?.listSaves?.() ?? {});
-  sel.innerHTML = '';
-  if (!names.length) {
-    const o = document.createElement('option');
-    o.value = '';
-    o.textContent = '(no saved builds yet)';
-    sel.appendChild(o);
-    return;
+  function starString(n) {
+    var s = '';
+    for (var i = 0; i < 3; i++) { s += (i < (n || 0) ? '★' : '☆'); }
+    return s;
   }
-  for (const n of names.sort()) {
-    const o = document.createElement('option');
-    o.value = n;
-    o.textContent = n;
-    sel.appendChild(o);
+
+  function challengeDefs() {
+    var defs = [];
+    try {
+      var raw = window.TumbleLevels && window.TumbleLevels.CHALLENGES;
+      if (Array.isArray(raw)) {
+        defs = raw.slice();
+      } else if (raw && typeof raw === 'object') {
+        Object.keys(raw).forEach(function (k) {
+          var d = raw[k];
+          defs.push({ id: d.id || k, name: d.name || k, short: d.short || d.name || k });
+        });
+      }
+    } catch (e) { /* ignore */ }
+    if (!defs.length) {
+      defs = [
+        { id: 'span', name: 'First Span', short: 'Span' },
+        { id: 'tower', name: 'Sky Tower', short: 'Tower' },
+        { id: 'rover', name: 'Rover Run', short: 'Rover' },
+        { id: 'catapult', name: 'Catapult Strike', short: 'Catapult' },
+        { id: 'wrecking', name: 'Wrecking Crew', short: 'Wrecking' },
+        { id: 'balloon', name: 'Balloon Lift', short: 'Balloon' },
+        { id: 'quake', name: 'Quake-Proof', short: 'Quake' },
+        { id: 'domino', name: 'Domino Cascade', short: 'Domino' }
+      ];
+    }
+    var hasSandbox = defs.some(function (d) { return d.id === 'sandbox'; });
+    if (!hasSandbox) {
+      defs.push({ id: 'sandbox', name: 'Free Sandbox', short: 'Sandbox' });
+    }
+    return defs;
   }
-}
 
-export function setTool(id) {
-  document.querySelectorAll('.tool').forEach((b) => {
-    b.classList.toggle('active', b.dataset.tool === id);
-  });
-  const p = PARTS[id];
-  $('toolHint').textContent = p ? `${p.name}: ${p.blurb}` : '';
-  $('statusHint').textContent = p ? p.blurb : '';
-}
-
-export function setRunning(running) {
-  $('btnPlay').textContent = running ? '⏸ Pause' : '▶ Play';
-  $('btnPlay').classList.toggle('live', running);
-  document.body.classList.toggle('running', running);
-}
-
-export function setMuted(m) {
-  $('btnMute').textContent = m ? '🔇 Muted' : '🔊 Sound';
-}
-
-export function showChallenge(card) {
-  // card: {n, name, goal, hint, stars} | null for the free sandbox.
-  if (!card) {
-    $('chName').textContent = 'FREE SANDBOX';
-    $('chGoal').textContent = 'Build anything. No budget, no timer — just physics.';
-    $('chHint').textContent = 'Try the starter rig: drive the cart with A / D, or blow the tower up with TNT.';
-    $('chStars').textContent = '';
-    $('chProgressWrap').style.display = 'none';
-    $('chResult').textContent = '';
-    return;
+  function partDefs() {
+    try {
+      if (window.TumbleParts && Array.isArray(window.TumbleParts.PARTS)) {
+        return window.TumbleParts.PARTS;
+      }
+    } catch (e) { /* ignore */ }
+    return [
+      { id: 'wood-beam', name: 'Wood Beam', cost: 10, color: '#9c6b3c' },
+      { id: 'steel-beam', name: 'Steel Beam', cost: 25, color: '#8fa3b8' },
+      { id: 'rope', name: 'Rope', cost: 6, color: '#c8a06a' },
+      { id: 'spring', name: 'Spring', cost: 14, color: '#b8c4d0' },
+      { id: 'wheel', name: 'Wheel', cost: 30, color: '#23262b' },
+      { id: 'balloon', name: 'Balloon', cost: 20, color: '#e83e3e' },
+      { id: 'rocket', name: 'Rocket', cost: 40, color: '#e8e8ea' },
+      { id: 'wood-block', name: 'Wood Block', cost: 15, color: '#a9743f' },
+      { id: 'glass-pane', name: 'Glass Pane', cost: 12, color: '#bedff2' },
+      { id: 'tnt', name: 'TNT Barrel', cost: 35, color: '#c0271f' },
+      { id: 'test-ball', name: 'Test Ball', cost: 5, color: '#f07f1a' },
+      { id: 'crate', name: 'Crate', cost: 12, color: '#c49a5e' }
+    ];
   }
-  $('chName').textContent = `CHALLENGE ${card.n}/8 — ${card.name}`;
-  $('chGoal').textContent = card.goal;
-  $('chHint').textContent = card.hint;
-  $('chStars').textContent = card.stars ? '★'.repeat(card.stars) + '☆'.repeat(3 - card.stars) : '☆☆☆';
-  $('chProgressWrap').style.display = 'block';
-  $('chResult').textContent = '';
-}
 
-export function updateHUD(s) {
-  // s: {joints, sticks, bodies, cost, budget, stars, totalStars, score,
-  //     progress, detail, testing, result, gravity, wind, timeScale, running}
-  $('statParts').textContent = `${s.joints} joints · ${s.sticks} beams · ${s.bodies} bodies`;
-  const costEl = $('statCost');
-  costEl.textContent = s.budget >= 99999 ? `${s.cost} scrap` : `${s.cost} / ${s.budget} scrap`;
-  costEl.classList.toggle('over', s.cost > s.budget);
-  $('statStars').textContent = `★ ${s.totalStars}/24`;
-  $('statScore').textContent = `Score ${s.score}`;
-  if (s.testing) {
-    $('chProgress').style.width = `${Math.round(s.progress * 100)}%`;
-    $('chProgressLabel').textContent = `${Math.round(s.progress * 100)}% — ${s.detail ?? ''}`;
+  function buildPartButtons(game, container) {
+    if (!container) { return; }
+    container.innerHTML = '';
+    partButtons = {};
+    var defs = partDefs();
+    defs.forEach(function (def, idx) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'part-btn';
+      btn.dataset.part = def.id;
+      btn.title = (def.desc || def.name) + ' — ' + def.cost + ' scrap';
+      var sw = document.createElement('span');
+      sw.className = 'swatch';
+      sw.style.backgroundColor = def.color || '#888888';
+      var nm = document.createElement('span');
+      nm.className = 'part-name';
+      nm.textContent = def.name;
+      var cost = document.createElement('span');
+      cost.className = 'part-cost';
+      cost.textContent = def.cost + ' scrap';
+      var key = document.createElement('span');
+      key.className = 'part-key';
+      key.textContent = PART_KEYS[idx] || '';
+      btn.appendChild(sw);
+      btn.appendChild(nm);
+      btn.appendChild(cost);
+      btn.appendChild(key);
+      btn.addEventListener('click', function () {
+        game.selectPart(def.id);
+        if (window.TumbleAudio) { window.TumbleAudio.play('click'); }
+      });
+      container.appendChild(btn);
+      partButtons[def.id] = btn;
+    });
   }
-  $('gravityVal').textContent = `${s.gravity.toFixed(2)}×`;
-  $('windVal').textContent = `${s.wind > 0 ? '+' : ''}${Math.round(s.wind)}`;
-  $('timeVal').textContent = `${s.timeScale.toFixed(2)}×`;
-  if (s.result) {
-    const r = s.result;
-    $('chResult').innerHTML = r.won
-      ? `<span class="win">★ ${'★'.repeat(r.stars)} — ${r.detail ?? 'Challenge complete!'}</span>`
-      : `<span class="lose">${r.detail ?? 'Not yet — rebuild and test again.'}</span>`;
-    $('chStars').textContent = r.stars ? '★'.repeat(r.stars) + '☆'.repeat(3 - r.stars) : '☆☆☆';
-  }
-}
 
-let toastTimer = null;
-export function toast(msg) {
-  const t = $('toast');
-  t.textContent = msg;
-  t.classList.add('show');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('show'), 3200);
-}
+  function buildToolButtons(game, container) {
+    if (!container) { return; }
+    container.innerHTML = '';
+    toolButtons = {};
+    var tools = [
+      { id: 'grab', name: 'Grab', hint: 'Drag joints to shake structures', key: 'G' },
+      { id: 'erase', name: 'Erase', hint: 'Click a part to remove it, full refund', key: 'E' }
+    ];
+    tools.forEach(function (t) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'tool-btn';
+      btn.dataset.tool = t.id;
+      btn.title = t.hint;
+      btn.textContent = t.name + '  [' + t.key + ']';
+      btn.addEventListener('click', function () {
+        game.selectTool(t.id);
+        if (window.TumbleAudio) { window.TumbleAudio.play('click'); }
+      });
+      container.appendChild(btn);
+      toolButtons[t.id] = btn;
+    });
+  }
+
+  function buildChallengeButtons(game, container) {
+    if (!container) { return; }
+    container.innerHTML = '';
+    challengeButtons = {};
+    challengeDefs().forEach(function (def) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'challenge-btn';
+      btn.dataset.challenge = def.id;
+      var nm = document.createElement('span');
+      nm.className = 'challenge-name';
+      nm.textContent = def.short || def.name;
+      var st = document.createElement('span');
+      st.className = 'challenge-stars';
+      st.textContent = '☆☆☆';
+      btn.appendChild(nm);
+      btn.appendChild(st);
+      btn.title = def.name;
+      btn.addEventListener('click', function () {
+        game.setChallenge(def.id);
+        if (window.TumbleAudio) { window.TumbleAudio.play('click'); }
+      });
+      container.appendChild(btn);
+      challengeButtons[def.id] = btn;
+    });
+  }
+
+  function refreshSaveList(game) {
+    var listBox = el('save-list');
+    if (!listBox) { return; }
+    listBox.innerHTML = '';
+    var names = [];
+    try { names = (window.TumbleSave && window.TumbleSave.list()) || []; } catch (e) { names = []; }
+    if (!names.length) {
+      var empty = document.createElement('div');
+      empty.className = 'save-empty';
+      empty.textContent = 'No saved builds yet.';
+      listBox.appendChild(empty);
+      return;
+    }
+    names.forEach(function (name) {
+      var row = document.createElement('div');
+      row.className = 'save-row';
+      var loadBtn = document.createElement('button');
+      loadBtn.type = 'button';
+      loadBtn.className = 'save-load-btn';
+      loadBtn.textContent = name;
+      loadBtn.addEventListener('click', function () {
+        game.loadBuild(name);
+      });
+      var delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'save-del-btn';
+      delBtn.textContent = 'Delete';
+      delBtn.addEventListener('click', function () {
+        try { window.TumbleSave.remove(name); } catch (e) { /* ignore */ }
+        refreshSaveList(game);
+      });
+      row.appendChild(loadBtn);
+      row.appendChild(delBtn);
+      listBox.appendChild(row);
+    });
+  }
+
+  function wireControls(game) {
+    function bindBtn(id, fn) {
+      var b = el(id);
+      if (b) {
+        b.addEventListener('click', function () {
+          fn();
+          if (window.TumbleAudio) { window.TumbleAudio.play('click'); }
+        });
+      }
+    }
+    bindBtn('btn-pause', function () { game.togglePause(); });
+    bindBtn('btn-quake', function () { game.quake(); });
+    bindBtn('btn-drive', function () { game.toggleDrive(); });
+    bindBtn('btn-test', function () { game.testChallenge(); });
+    bindBtn('btn-clear', function () { game.clearBuild(); });
+    bindBtn('btn-sound', function () { game.toggleMute(); });
+    bindBtn('btn-save', function () {
+      var input = el('save-name');
+      var name = input ? input.value.trim() : '';
+      game.saveBuild(name);
+      refreshSaveList(game);
+    });
+    bindBtn('btn-share', function () { game.shareBuild(); });
+    bindBtn('btn-load-share', function () {
+      var input = el('share-input');
+      var code = input ? input.value.trim() : '';
+      game.loadShare(code);
+    });
+
+    function bindSlider(id, fn) {
+      var s = el(id);
+      if (s) {
+        s.addEventListener('input', function () {
+          fn(parseFloat(s.value));
+        });
+      }
+    }
+    bindSlider('slider-gravity', function (v) { game.setGravity(v); });
+    bindSlider('slider-wind', function (v) { game.setWind(v); });
+    bindSlider('slider-time', function (v) { game.setTimeScale(v); });
+  }
+
+  function wireKeyboard(game) {
+    document.addEventListener('keydown', function (e) {
+      if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) {
+        return;
+      }
+      var defs = partDefs();
+      var key = e.key;
+      var idx = PART_KEYS.indexOf(key);
+      if (idx !== -1 && defs[idx]) {
+        game.selectPart(defs[idx].id);
+        e.preventDefault();
+        return;
+      }
+      if (key === 'g' || key === 'G') { game.selectTool('grab'); }
+      else if (key === 'e' || key === 'E') { game.selectTool('erase'); }
+      else if (key === ' ') { game.togglePause(); e.preventDefault(); }
+      else if (key === 'q' || key === 'Q') { game.quake(); }
+      else if (key === 'd' || key === 'D') { game.toggleDrive(); }
+      else if (key === 't' || key === 'T') { game.testChallenge(); }
+      else if (key === 'Escape') { game.deselect(); }
+    });
+  }
+
+  function build(game) {
+    gameRef = game;
+    last = {};
+    els = {
+      scrap: el('hud-scrap'),
+      stars: el('hud-stars'),
+      challengeName: el('hud-challenge-name'),
+      progressFill: el('hud-progress-fill'),
+      progressDetail: el('hud-progress-detail'),
+      wind: el('hud-wind'),
+      gravity: el('hud-gravity'),
+      timeScale: el('hud-time'),
+      pauseBtn: el('btn-pause'),
+      driveBtn: el('btn-drive'),
+      soundBtn: el('btn-sound'),
+      panelName: el('challenge-name'),
+      panelDesc: el('challenge-desc'),
+      panelHint: el('challenge-hint'),
+      panelBudget: el('challenge-budget'),
+      panelStars: el('challenge-stars')
+    };
+    buildPartButtons(game, el('part-buttons'));
+    buildToolButtons(game, el('tool-buttons'));
+    buildChallengeButtons(game, el('challenge-buttons'));
+    wireControls(game);
+    wireKeyboard(game);
+    refreshSaveList(game);
+    updateHUD(game);
+  }
+
+  function updateHUD(game) {
+    if (!game) { return; }
+    var ch = game.challenge || null;
+    var res = game.challengeResult || null;
+
+    setText(els.scrap, 'Scrap: ' + game.scrap);
+    setText(els.stars, 'Stars: ' + (game.totalStars || 0) + ' / 24');
+    if (ch) {
+      setText(els.challengeName, ch.name || '');
+      setText(els.panelName, ch.name || '');
+      setText(els.panelDesc, ch.desc || '');
+      setText(els.panelHint, ch.hint ? ('Hint: ' + ch.hint) : '');
+      setText(els.panelBudget, 'Budget: ' + (ch.budget || 0) + ' scrap');
+      setText(els.panelStars, starString((game.stars && game.stars[ch.id]) || 0) + '  (' + ((game.stars && game.stars[ch.id]) || 0) + '/3)');
+    }
+    var pct = res ? Math.max(0, Math.min(100, (res.progress || 0) * 100)) : 0;
+    setWidth(els.progressFill, Math.round(pct));
+    setText(els.progressDetail, res ? (res.detail || '') : '');
+    var world = game.world;
+    if (world) {
+      setText(els.wind, 'Wind: ' + Math.round(world.wind || 0));
+      setText(els.gravity, 'Gravity: ' + Math.round(world.gravity || 0));
+      setText(els.timeScale, 'Time: ' + (world.timeScale || 1).toFixed(2) + 'x');
+    }
+    if (els.pauseBtn) {
+      setText(els.pauseBtn, game.paused ? 'Play' : 'Pause');
+      els.pauseBtn.classList.toggle('active', !!game.paused);
+    }
+    if (els.driveBtn) {
+      els.driveBtn.classList.toggle('active', !!game.drive);
+    }
+    if (els.soundBtn) {
+      setText(els.soundBtn, game.muted ? 'Sound: Off' : 'Sound: On');
+    }
+
+    // Selected part / tool highlight.
+    Object.keys(partButtons).forEach(function (id) {
+      partButtons[id].classList.toggle('selected', game.selectedTool === null && game.selectedPart === id);
+    });
+    Object.keys(toolButtons).forEach(function (id) {
+      toolButtons[id].classList.toggle('selected', game.selectedTool === id);
+    });
+    Object.keys(challengeButtons).forEach(function (id) {
+      var btn = challengeButtons[id];
+      btn.classList.toggle('selected', game.challengeId === id);
+      var stars = (game.stars && game.stars[id]) || 0;
+      var starEl = btn.querySelector('.challenge-stars');
+      if (starEl) { setText(starEl, starString(stars)); }
+    });
+
+    // Slider positions follow the world (in case a challenge resets them).
+    if (world) {
+      var g = el('slider-gravity');
+      if (g && document.activeElement !== g) { g.value = String(world.gravity || 1400); }
+      var w = el('slider-wind');
+      if (w && document.activeElement !== w) { w.value = String(world.windTarget !== undefined ? world.windTarget : (world.wind || 0)); }
+      var t = el('slider-time');
+      if (t && document.activeElement !== t) { t.value = String(world.timeScale || 1); }
+    }
+  }
+
+  window.TumbleUI = {
+    build: build,
+    updateHUD: updateHUD,
+    refreshSaveList: refreshSaveList
+  };
+})();
