@@ -1,0 +1,262 @@
+// levels.js — the 8 build challenges of Tumbleworks. Each one sets up its
+// own ground, anchors, targets and test objects, then judges the player's
+// build while the simulation runs: a challenge is won by construction, not
+// by reflexes. Stars: 1 for finishing, 2 for finishing well, 3 for a
+// build a crash-test engineer would frame.
+
+import {
+  addAnchor, addPoint, addStatic, addStick, startQuake, GROUND_Y, WORLD_W,
+} from './physics.js';
+
+function anchor(world, x, y) {
+  const a = addAnchor(world, x, y);
+  addPoint(world, x, y, { fixed: true, role: 'joint' });
+  return a;
+}
+
+function platform(world, x1, y1, x2, y2) {
+  return addStatic(world, x1, y1, x2, y2, 'platform', 7);
+}
+
+function gapCliffs(world, gapX1, gapX2) {
+  // Two cliffs with a gap between them; the ground line stays under all.
+  addStatic(world, 0, GROUND_Y, gapX1, GROUND_Y, 'ground', 0);
+  addStatic(world, gapX2, GROUND_Y, WORLD_W, GROUND_Y, 'ground', 0);
+  // No ground under the gap: only a real bridge carries the ball across.
+  world.groundGap = { x1: gapX1, x2: gapX2 };
+}
+
+export const CHALLENGES = [
+  {
+    id: 'span',
+    n: 1,
+    name: 'FIRST SPAN',
+    goal: 'Bridge the 320 px gap and roll the test ball across it.',
+    budget: 600,
+    hint: 'Anchor beams to the red bolts. An arch below the deck carries the load — keep the deck itself clear for the ball.',
+    setup(world) {
+      gapCliffs(world, 560, 880);
+      anchor(world, 560, GROUND_Y);
+      anchor(world, 560, GROUND_Y - 90);
+      anchor(world, 880, GROUND_Y);
+      anchor(world, 880, GROUND_Y - 90);
+      addPoint(world, 300, 780, { r: 17, role: 'ball', mass: 6 });
+      world.ballSpawn = { x: 300, y: 780 };
+      world.target = { kind: 'zone', x1: 1000, y1: GROUND_Y - 130, x2: 1140, y2: GROUND_Y, label: 'FAR SIDE' };
+    },
+    evaluate(world, t) {
+      const ball = world.points.find((p) => !p.dead && p.role === 'ball');
+      if (!ball) return { progress: 0, done: false };
+      const crossed = ball.x > 1000;
+      const progress = Math.min(1, Math.max(0, (ball.x - 300) / 700));
+      let stars = 0;
+      if (crossed) stars = t < 14 ? 3 : t < 22 ? 2 : 1;
+      return { progress, done: crossed, score: Math.round(progress * 1000), stars };
+    },
+  },
+  {
+    id: 'tower',
+    n: 2,
+    name: 'SKY TOWER',
+    goal: 'Build the tallest tower you can. It must stand for 5 seconds.',
+    budget: 800,
+    hint: 'Wide base, cross-bracing, steel at the bottom, wood on top.',
+    setup(world) {
+      addStatic(world, 0, GROUND_Y, WORLD_W, GROUND_Y, 'ground', 0);
+      world.target = { kind: 'line', y: 300, label: '300 px — 3 STARS ABOVE THIS LINE' };
+    },
+    evaluate(world, t) {
+      let top = GROUND_Y;
+      let alive = 0;
+      for (const p of world.points) {
+        if (p.dead || p.fixed || p.role !== 'joint') continue;
+        top = Math.min(top, p.y);
+        alive++;
+      }
+      const height = Math.max(0, GROUND_Y - top);
+      const progress = Math.min(1, height / 520);
+      const standing = t > 5;
+      let stars = 0;
+      if (standing && height > 0) stars = height >= 520 ? 3 : height >= 380 ? 2 : 1;
+      return { progress, done: standing && height >= 120, score: Math.round(height), stars, detail: `${Math.round(height)} px tall` };
+    },
+  },
+  {
+    id: 'rover',
+    n: 3,
+    name: 'ROVER RUN',
+    goal: 'Build a vehicle and drive it as far right as you can in 20 seconds.',
+    budget: 700,
+    hint: 'Wheels drive with A / D. Low, wide and sprung beats tall and tippy.',
+    setup(world) {
+      addStatic(world, 0, GROUND_Y, WORLD_W, GROUND_Y, 'ground', 0);
+      platform(world, 1180, 700, 1420, 700);
+      addPoint(world, 1300, 660, { r: 20, role: 'crate', mass: 3 });
+      world.target = { kind: 'flag', x: 1500, label: 'FINISH 1500 px' };
+    },
+    evaluate(world, t) {
+      let far = 0;
+      for (const p of world.points) {
+        if (!p.dead && (p.role === 'wheel' || p.role === 'joint')) far = Math.max(far, p.x);
+      }
+      const progress = Math.min(1, Math.max(0, (far - 200) / 1300));
+      const done = t >= 20 || far >= 1500;
+      let stars = 0;
+      if (done) stars = far >= 1500 ? 3 : far >= 1100 ? 2 : 1;
+      return { progress, done, score: Math.round(far), stars, detail: `${Math.round(far)} px travelled` };
+    },
+  },
+  {
+    id: 'catapult',
+    n: 4,
+    name: 'CATAPULT STRIKE',
+    goal: 'Launch the test ball into the target zone, 900 px away.',
+    budget: 500,
+    hint: 'Springs store the throw. Aim high — the ball flies in an arc.',
+    setup(world) {
+      addStatic(world, 0, GROUND_Y, WORLD_W, GROUND_Y, 'ground', 0);
+      anchor(world, 240, GROUND_Y);
+      anchor(world, 240, GROUND_Y - 110);
+      addPoint(world, 300, 780, { r: 17, role: 'ball', mass: 6 });
+      world.ballSpawn = { x: 300, y: 780 };
+      world.target = { kind: 'zone', x1: 1120, y1: GROUND_Y - 120, x2: 1420, y2: GROUND_Y, label: 'TARGET' };
+    },
+    evaluate(world, t) {
+      const ball = world.points.find((p) => !p.dead && p.role === 'ball');
+      if (!ball) return { progress: 0, done: false };
+      const inZone = ball.x > 1120 && ball.x < 1420 && ball.y > GROUND_Y - 130;
+      const progress = Math.min(1, Math.max(0, (ball.x - 300) / 880));
+      return { progress, done: inZone, score: Math.round(ball.x), stars: inZone ? (t < 10 ? 3 : 2) : 0, detail: `Ball at ${Math.round(ball.x)} px` };
+    },
+  },
+  {
+    id: 'wrecking',
+    n: 5,
+    name: 'WRECKING CREW',
+    goal: 'Smash the old tower: break 80% of its beams in 15 seconds.',
+    budget: 400,
+    hint: 'TNT, wrecking balls and tall drops all count. Aim for the base.',
+    setup(world) {
+      addStatic(world, 0, GROUND_Y, WORLD_W, GROUND_Y, 'ground', 0);
+      // The condemned tower, centre-right.
+      const j = (x, y) => addPoint(world, x, y, { role: 'joint' });
+      const cols = [];
+      for (let row = 0; row < 5; row++) {
+        cols.push([j(1080, 780 - row * 58), j(1150, 780 - row * 58)]);
+      }
+      for (let row = 0; row < 5; row++) {
+        const [a, b] = cols[row];
+        if (row > 0) {
+          addStick(world, cols[row - 1][0], a, { type: 'beam', material: 'wood' });
+          addStick(world, cols[row - 1][1], b, { type: 'beam', material: 'wood' });
+          addStick(world, cols[row - 1][0], b, { type: 'beam', material: 'wood' });
+        }
+        addStick(world, a, b, { type: 'beam', material: 'wood' });
+      }
+      addPoint(world, 300, 700, { r: 20, role: 'crate', mass: 3 });
+      world.target = { kind: 'note', label: 'SMASH THE TOWER' };
+      world.challengeTotal = world.sticks.filter((s) => !s.dead).length;
+    },
+    evaluate(world, t) {
+      const total = world.challengeTotal || 1;
+      const broken = world.sticks.filter((s) => s.dead).length;
+      const pct = broken / total;
+      const progress = Math.min(1, pct / 0.8);
+      const done = t >= 15 || pct >= 0.8;
+      let stars = 0;
+      if (done) stars = pct >= 0.95 ? 3 : pct >= 0.8 ? 2 : 1;
+      return { progress, done, score: Math.round(pct * 100), stars, detail: `${Math.round(pct * 100)}% destroyed` };
+    },
+  },
+  {
+    id: 'balloon',
+    n: 6,
+    name: 'BALLOON LIFT',
+    goal: 'Lift the cargo crate above the sky hook (y < 220) and hold it 3 s.',
+    budget: 500,
+    hint: 'One balloon lifts one crate. Two balloons lift it faster. Tie on tight.',
+    setup(world) {
+      addStatic(world, 0, GROUND_Y, WORLD_W, GROUND_Y, 'ground', 0);
+      addPoint(world, 800, 780, { r: 20, role: 'crate', mass: 3 });
+      world.target = { kind: 'line', y: 220, label: 'SKY HOOK — LIFT THE CRATE ABOVE THIS LINE' };
+      world.challengeHold = 0;
+    },
+    evaluate(world, t) {
+      const crate = world.points.find((p) => !p.dead && p.role === 'crate');
+      if (!crate) return { progress: 0, done: false };
+      const above = crate.y < 220;
+      world.challengeHold = above ? (world.challengeHold ?? 0) + 1 / 60 : 0;
+      const progress = Math.min(1, Math.max(0, (GROUND_Y - 40 - crate.y) / 560) * 0.7 + Math.min(0.3, (world.challengeHold ?? 0) / 10));
+      const done = (world.challengeHold ?? 0) >= 3;
+      return { progress, done, score: Math.round(Math.max(0, GROUND_Y - crate.y)), stars: done ? (t < 16 ? 3 : 2) : 0, detail: `Crate at ${Math.round(crate.y)} px` };
+    },
+  },
+  {
+    id: 'quake',
+    n: 7,
+    name: 'QUAKE-PROOF',
+    goal: 'Build a house that survives a magnitude-7 quake: 80% of it intact.',
+    budget: 600,
+    hint: 'Triangles and springs ride a quake. Rigid boxes snap. Test, then rebuild.',
+    setup(world) {
+      addStatic(world, 0, GROUND_Y, WORLD_W, GROUND_Y, 'ground', 0);
+      world.target = { kind: 'note', label: 'QUAKE HITS AT 3 SECONDS' };
+      world.challengeQuaked = false;
+    },
+    evaluate(world, t) {
+      if (t >= 3 && !world.challengeQuaked) {
+        world.challengeQuaked = true;
+        startQuake(world, 7, 2.5);
+      }
+      const total = world.sticks.length;
+      const alive = world.sticks.filter((s) => !s.dead).length;
+      const pct = total ? alive / total : 1;
+      const done = t >= 8;
+      let stars = 0;
+      if (done) stars = pct >= 0.95 ? 3 : pct >= 0.8 ? 2 : pct >= 0.6 ? 1 : 0;
+      return { progress: done ? 1 : Math.min(1, t / 8), done, score: Math.round(pct * 100), stars, detail: `${Math.round(pct * 100)}% intact` };
+    },
+  },
+  {
+    id: 'domino',
+    n: 8,
+    name: 'DOMINO CASCADE',
+    goal: 'Topple all 8 dominoes with a single push. One ball, one shove.',
+    budget: 300,
+    hint: 'Dominoes are crates on edge. Space them one crate-width apart.',
+    setup(world) {
+      addStatic(world, 0, GROUND_Y, WORLD_W, GROUND_Y, 'ground', 0);
+      // Dominoes stand on little triangular feet, so they stay up until
+      // something pushes them — a lone vertical stick would tip by itself.
+      world.dominoes = [];
+      for (let i = 0; i < 8; i++) {
+        const x = 620 + i * 64;
+        // Heavy feet, light top: the base stays planted and the domino
+        // topples instead of sliding across the floor.
+        const bl = addPoint(world, x - 5, GROUND_Y - 4, { role: 'joint', mass: 1.5 });
+        const br = addPoint(world, x + 5, GROUND_Y - 4, { role: 'joint', mass: 1.5 });
+        const top = addPoint(world, x, GROUND_Y - 96, { role: 'joint', mass: 2, r: 6 });
+        addStick(world, bl, br, { type: 'beam', material: 'wood' });
+        addStick(world, bl, top, { type: 'beam', material: 'wood' });
+        addStick(world, br, top, { type: 'beam', material: 'wood' });
+        world.dominoes.push({ baseX: x, top });
+      }
+      addPoint(world, 300, 780, { r: 17, role: 'ball', mass: 6 });
+      world.ballSpawn = { x: 300, y: 780 };
+      world.target = { kind: 'note', label: 'TOPPLE ALL 8 DOMINOES' };
+    },
+    evaluate(world, t) {
+      let fallen = 0;
+      for (const d of world.dominoes ?? []) {
+        if (Math.abs(d.top.x - d.baseX) > 30) fallen++;
+      }
+      const progress = fallen / 8;
+      const done = fallen >= 8 || t >= 20;
+      return { progress: Math.min(1, progress), done, score: fallen, stars: fallen >= 8 ? (t < 12 ? 3 : 2) : 0, detail: `${fallen}/8 dominoes down` };
+    },
+  },
+];
+
+export function getChallenge(id) {
+  return CHALLENGES.find((c) => c.id === id) ?? null;
+}
