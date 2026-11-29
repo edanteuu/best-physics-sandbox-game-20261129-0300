@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tumbleworks — Crash-Test Physics Sandbox</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./css/style.css">
+</head>
+<body>
+<div id="app">
+  <header id="topbar">
+    <div class="brand">
+      <span class="logo">TUMBLEWORKS</span>
+      <span class="tagline">Crash-Test Physics Sandbox · 12 parts · 8 challenges</span>
+    </div>
+    <select id="challengeSelect" aria-label="Challenge"></select>
+    <div class="topstats">
+      <span id="statStars" title="Stars earned across all challenges">★ 0/24</span>
+      <span id="statScore">Score 0</span>
+    </div>
+    <div class="topbtns">
+      <button id="btnPlay" class="btn primary">▶ Play</button>
+      <button id="btnTest" class="btn accent">✓ TEST BUILD</button>
+      <button id="btnReset" class="btn">↺ Reset</button>
+      <button id="btnClear" class="btn">✕ Clear</button>
+      <button id="btnMute" class="btn">🔊 Sound</button>
+      <button id="btnHelp" class="btn">? Help</button>
+    </div>
+  </header>
+
+  <main id="stage">
+    <aside id="toolbar" aria-label="Build toolbar"></aside>
+    <div id="canvasWrap">
+      <canvas id="game"></canvas>
+      <div id="toast" role="status"></div>
+    </div>
+    <aside id="panel">
+      <section class="card" id="challengeCard">
+        <h2 id="chName">FREE SANDBOX</h2>
+        <p id="chGoal"></p>
+        <p id="chHint" class="hint"></p>
+        <div id="chStars" class="stars">☆☆☆</div>
+        <div id="chProgressWrap">
+          <div id="chProgressBar"><div id="chProgress"></div></div>
+          <div id="chProgressLabel">Build, then press TEST.</div>
+        </div>
+        <div id="chResult"></div>
+      </section>
+
+      <section class="card">
+        <h3>Physics lab</h3>
+        <label class="slider">Gravity <span id="gravityVal">1.00×</span>
+          <input type="range" id="gravityRange" min="0.2" max="2" step="0.05" value="1">
+        </label>
+        <label class="slider">Wind <span id="windVal">0</span>
+          <input type="range" id="windRange" min="-100" max="100" step="5" value="0">
+        </label>
+        <label class="slider">Time <span id="timeVal">1.00×</span>
+          <input type="range" id="timeRange" min="0.25" max="2" step="0.25" value="1">
+        </label>
+        <div class="row">
+          <button id="btnQuake" class="btn warn">🌋 Quake</button>
+          <button id="btnBoom" class="btn warn">💥 Detonate TNT</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h3>Build</h3>
+        <div id="statParts" class="stat">0 joints · 0 beams · 0 bodies</div>
+        <div id="statCost" class="stat">0 scrap</div>
+        <div class="row">
+          <input id="saveName" type="text" placeholder="Build name…" maxlength="40">
+          <button id="btnSave" class="btn">Save</button>
+        </div>
+        <div class="row">
+          <select id="saveList" aria-label="Saved builds"></select>
+          <button id="btnLoad" class="btn">Load</button>
+          <button id="btnDelete" class="btn">Delete</button>
+        </div>
+        <div class="row">
+          <button id="btnShare" class="btn">Share code</button>
+          <button id="btnCopyShare" class="btn">Copy</button>
+        </div>
+        <input id="shareOut" type="text" readonly placeholder="Share code appears here…" aria-label="Share code">
+      </section>
+
+      <section class="card keys">
+        <h3>Keys</h3>
+        <p><b>1–0</b> parts · <b>B</b> ball · <b>C</b> crate · <b>V</b> grab · <b>X</b> erase</p>
+        <p><b>Space</b> play / pause · <b>A / D</b> drive · <b>W</b> ignite rockets</p>
+        <p><b>T</b> detonate TNT · <b>R</b> reset · <b>M</b> mute · <b>Shift</b> free placement</p>
+      </section>
+    </aside>
+  </main>
+
+  <footer id="statusbar">
+    <span id="statusHint">Drag between two joints to build a beam.</span>
+    <span class="credit">Tumbleworks — an original physics sandbox. No network, no files leave your browser.</span>
+  </footer>
+</div>
+
+<div id="helpOverlay" class="hidden">
+  <div class="helpCard">
+    <h2>How to play Tumbleworks</h2>
+    <p><b>Build.</b> Pick a part on the left (keys 1–0), then drag between two joints to place beams, ropes, springs and glass. Click to place wheels, balloons, rockets, blocks and TNT. Joints snap together — triangles are strong, squares fold.</p>
+    <p><b>Play.</b> Press <b>▶ Play</b> (or Space) and watch your build live. Drive vehicles with <b>A / D</b>, ignite rockets with <b>W</b>, detonate TNT with <b>T</b>.</p>
+    <p><b>Win.</b> Pick one of the 8 challenges at the top, build inside its scrap budget, then press <b>✓ TEST BUILD</b>. Finish it for 1 star, finish it well for 3. Beams glow red before they snap — that is your warning.</p>
+    <p><b>Break.</b> Everything breaks. That is the point: rebuild it stronger, lighter, or weirder, and save the build when it works.</p>
+    <button id="helpClose" class="btn primary">Start building</button>
+  </div>
+</div>
+
+<script type="module" src="./js/main.js"></script>
+</body>
+</html>
