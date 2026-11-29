@@ -1,6 +1,6 @@
-/* Tumbleworks — dusk-workshop HUD: deep indigo panels, amber accents, chunky
-   readable type. Everything here is layout and colour; the world itself is
-   drawn on the canvas (see js/render.js). */
+/* Tumbleworks HUD — dusk workshop look: deep indigo surfaces, amber highlights,
+   heavy readable type. This sheet only styles the chrome around the game; the
+   world itself is painted on the canvas by js/render.js. */
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -15,7 +15,7 @@ body {
 
 #app { display: flex; flex-direction: column; height: 100vh; }
 
-/* ---- top bar ---- */
+/* ---------- header bar ---------- */
 #topbar {
   display: flex; align-items: center; gap: 14px;
   padding: 8px 14px;
@@ -26,7 +26,7 @@ body {
 .brand { display: flex; flex-direction: column; line-height: 1.05; }
 .logo {
   font-size: 26px; font-weight: 900; letter-spacing: 2px;
-  color: #ffd23c; text-shadow: 0 2px 0 #7a4d00, 0 4px 12px rgba(0,0,0,0.5);
+  color: #ffd23c; text-shadow: 0 2px 0 #7a4d00, 0 4px 12px rgba(0, 0, 0, 0.5);
 }
 .tagline { font-size: 11px; color: #c9b8ff; letter-spacing: 0.4px; }
 #challengeSelect {
@@ -51,7 +51,7 @@ body {
 .btn.accent:hover { background: #d9a41c; }
 .btn.warn { background: #7a2a1e; border-color: #ff5a3c; flex: 1; }
 
-/* ---- stage: toolbar | canvas | panel ---- */
+/* ---------- middle row: tools | canvas | side panel ---------- */
 #stage { display: flex; flex: 1 1 auto; min-height: 0; }
 
 #toolbar {
@@ -134,7 +134,7 @@ input[type="text"], select {
 .keys p { font-size: 12px; color: #d9cdf5; margin: 3px 0; }
 .keys b { color: #ffd23c; }
 
-/* ---- status bar ---- */
+/* ---------- footer status strip ---------- */
 #statusbar {
   flex: 0 0 auto;
   display: flex; justify-content: space-between; gap: 16px;
@@ -143,7 +143,7 @@ input[type="text"], select {
 }
 .credit { color: #8d7fc0; }
 
-/* ---- help overlay ---- */
+/* ---------- help dialog ---------- */
 #helpOverlay {
   position: fixed; inset: 0; z-index: 50;
   background: rgba(10, 6, 28, 0.78);
@@ -153,7 +153,7 @@ input[type="text"], select {
 .helpCard {
   width: min(620px, 90vw);
   background: #241a4d; border: 3px solid #ffd23c; border-radius: 16px;
-  padding: 24px 28px; box-shadow: 0 24px 80px rgba(0,0,0,0.6);
+  padding: 24px 28px; box-shadow: 0 24px 80px rgba(0, 0, 0, 0.6);
 }
 .helpCard h2 { color: #ffd23c; font-size: 24px; margin-bottom: 12px; }
 .helpCard p { font-size: 15px; line-height: 1.55; margin-bottom: 10px; }
