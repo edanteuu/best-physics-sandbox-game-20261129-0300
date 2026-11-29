@@ -1,0 +1,167 @@
+/* Tumbleworks — dusk-workshop HUD: deep indigo panels, amber accents, chunky
+   readable type. Everything here is layout and colour; the world itself is
+   drawn on the canvas (see js/render.js). */
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body { height: 100%; }
+
+body {
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: #14102a;
+  color: #f2ecff;
+  overflow: hidden;
+}
+
+#app { display: flex; flex-direction: column; height: 100vh; }
+
+/* ---- top bar ---- */
+#topbar {
+  display: flex; align-items: center; gap: 14px;
+  padding: 8px 14px;
+  background: linear-gradient(180deg, #241a4d, #1b1438);
+  border-bottom: 2px solid #ffd23c;
+  flex: 0 0 auto;
+}
+.brand { display: flex; flex-direction: column; line-height: 1.05; }
+.logo {
+  font-size: 26px; font-weight: 900; letter-spacing: 2px;
+  color: #ffd23c; text-shadow: 0 2px 0 #7a4d00, 0 4px 12px rgba(0,0,0,0.5);
+}
+.tagline { font-size: 11px; color: #c9b8ff; letter-spacing: 0.4px; }
+#challengeSelect {
+  flex: 1 1 auto; min-width: 220px;
+  background: #2c2160; color: #fff; border: 2px solid #5b4a9e;
+  border-radius: 8px; padding: 8px 10px; font-size: 14px; font-weight: 600;
+}
+.topstats { display: flex; gap: 12px; font-weight: 800; font-size: 15px; white-space: nowrap; }
+#statStars { color: #ffd23c; }
+.topbtns { display: flex; gap: 6px; }
+
+.btn {
+  background: #332a63; color: #fff; border: 2px solid #5b4a9e;
+  border-radius: 8px; padding: 7px 12px; font-size: 13px; font-weight: 700;
+  cursor: pointer; white-space: nowrap;
+}
+.btn:hover { background: #413578; border-color: #ffd23c; }
+.btn.primary { background: #2e7d46; border-color: #4caf6d; }
+.btn.primary:hover { background: #359457; }
+.btn.primary.live { background: #b3541e; border-color: #ff9a3c; }
+.btn.accent { background: #b8860b; border-color: #ffd23c; color: #1a1200; }
+.btn.accent:hover { background: #d9a41c; }
+.btn.warn { background: #7a2a1e; border-color: #ff5a3c; flex: 1; }
+
+/* ---- stage: toolbar | canvas | panel ---- */
+#stage { display: flex; flex: 1 1 auto; min-height: 0; }
+
+#toolbar {
+  flex: 0 0 148px;
+  background: #1b1438;
+  border-right: 2px solid #332a63;
+  padding: 8px 6px;
+  overflow-y: auto;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.tool {
+  display: grid; grid-template-columns: 26px 1fr 20px; align-items: center;
+  gap: 6px; text-align: left;
+  background: #2c2160; color: #fff; border: 2px solid #453a7d;
+  border-radius: 9px; padding: 6px 7px; cursor: pointer; font-size: 12px;
+}
+.tool:hover { border-color: #ffd23c; }
+.tool.active { background: #b8860b; border-color: #ffd23c; color: #1a1200; }
+.tool.active .tool-key { background: #1a1200; color: #ffd23c; }
+.tool-ico { font-size: 17px; text-align: center; }
+.tool-name { font-weight: 700; }
+.tool-key {
+  background: #453a7d; border-radius: 5px; text-align: center;
+  font-size: 11px; font-weight: 800; padding: 2px 0;
+}
+.tool-hint { font-size: 11px; color: #c9b8ff; line-height: 1.35; padding: 4px 2px; }
+
+#canvasWrap { flex: 1 1 auto; position: relative; min-width: 0; background: #0d0a1e; }
+#game { display: block; width: 100%; height: 100%; cursor: crosshair; }
+body.running #game { cursor: grab; }
+
+#toast {
+  position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%) translateY(8px);
+  background: rgba(20, 14, 46, 0.92); border: 2px solid #ffd23c; color: #ffe9a8;
+  padding: 9px 16px; border-radius: 10px; font-size: 14px; font-weight: 600;
+  opacity: 0; pointer-events: none; transition: opacity 0.18s, transform 0.18s;
+  max-width: 80%; text-align: center;
+}
+#toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+#panel {
+  flex: 0 0 268px;
+  background: #1b1438;
+  border-left: 2px solid #332a63;
+  padding: 10px;
+  overflow-y: auto;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.card {
+  background: #241a4d; border: 2px solid #453a7d; border-radius: 12px;
+  padding: 10px 12px;
+}
+.card h2 { font-size: 16px; color: #ffd23c; letter-spacing: 0.5px; margin-bottom: 4px; }
+.card h3 { font-size: 13px; color: #c9b8ff; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 8px; }
+.card p { font-size: 13px; line-height: 1.45; }
+.card .hint { color: #c9b8ff; font-style: italic; margin-top: 4px; }
+.stars { font-size: 20px; color: #ffd23c; letter-spacing: 3px; margin: 6px 0 2px; }
+#chProgressWrap { margin-top: 8px; }
+#chProgressBar { background: #14102a; border-radius: 6px; height: 12px; overflow: hidden; border: 1px solid #453a7d; }
+#chProgress { height: 100%; width: 0%; background: linear-gradient(90deg, #4caf6d, #ffd23c); transition: width 0.2s; }
+#chProgressLabel { font-size: 12px; color: #c9b8ff; margin-top: 4px; }
+#chResult { margin-top: 8px; font-size: 14px; font-weight: 800; }
+#chResult .win { color: #50ff96; }
+#chResult .lose { color: #ff9a8a; }
+
+.slider { display: block; font-size: 13px; font-weight: 700; margin-bottom: 8px; }
+.slider span { float: right; color: #ffd23c; }
+.slider input { width: 100%; margin-top: 4px; accent-color: #ffd23c; }
+.row { display: flex; gap: 6px; margin-top: 6px; }
+.row .btn { flex: 1; }
+.row input[type="text"] { flex: 2; min-width: 0; }
+input[type="text"], select {
+  background: #14102a; color: #fff; border: 2px solid #453a7d;
+  border-radius: 8px; padding: 7px 9px; font-size: 13px;
+}
+#saveList { flex: 1; min-width: 0; }
+#shareOut { width: 100%; margin-top: 6px; font-size: 11px; }
+.stat { font-size: 13px; font-weight: 700; margin: 2px 0; }
+.stat.over { color: #ff6a5a; }
+.keys p { font-size: 12px; color: #d9cdf5; margin: 3px 0; }
+.keys b { color: #ffd23c; }
+
+/* ---- status bar ---- */
+#statusbar {
+  flex: 0 0 auto;
+  display: flex; justify-content: space-between; gap: 16px;
+  padding: 6px 14px; font-size: 12px;
+  background: #1b1438; border-top: 1px solid #332a63; color: #c9b8ff;
+}
+.credit { color: #8d7fc0; }
+
+/* ---- help overlay ---- */
+#helpOverlay {
+  position: fixed; inset: 0; z-index: 50;
+  background: rgba(10, 6, 28, 0.78);
+  display: flex; align-items: center; justify-content: center;
+}
+#helpOverlay.hidden { display: none; }
+.helpCard {
+  width: min(620px, 90vw);
+  background: #241a4d; border: 3px solid #ffd23c; border-radius: 16px;
+  padding: 24px 28px; box-shadow: 0 24px 80px rgba(0,0,0,0.6);
+}
+.helpCard h2 { color: #ffd23c; font-size: 24px; margin-bottom: 12px; }
+.helpCard p { font-size: 15px; line-height: 1.55; margin-bottom: 10px; }
+.helpCard b { color: #ffd23c; }
+.helpCard .btn { margin-top: 8px; padding: 10px 20px; font-size: 15px; }
+
+@media (max-width: 1100px) {
+  #panel { flex-basis: 220px; }
+  #toolbar { flex-basis: 120px; }
+  .tagline { display: none; }
+}
